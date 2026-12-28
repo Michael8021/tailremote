@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/pion/logging"
 	"github.com/pion/turn/v4"
@@ -71,6 +72,7 @@ func startTURN(c turnConfig, h *hub) (*turn.Server, error) {
 		tcp.Close()
 		return nil, errors.New("invalid public IP")
 	}
+	tcp = &cappedListener{Listener: tcp, perIP: map[string]int{}}
 	open := &relays{conns: map[int]*relayConn{}}
 	h.mu.Lock()
 	h.onEnd = open.end
@@ -105,6 +107,72 @@ func startTURN(c turnConfig, h *hub) (*turn.Server, error) {
 		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: relay(), PermissionHandler: permit}},
 		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: relay(), PermissionHandler: permit}},
 	})
+}
+
+const (
+	maxTCP      = 256
+	maxTCPPerIP = 16
+	tcpFirst    = 15 * time.Second
+	tcpIdle     = 11 * time.Minute // A client refreshes what it holds at least every 10 minutes.
+)
+
+// cappedListener keeps idle connections, which cost a stranger nothing, from using up the
+// file handles that the website and the media relay need.
+type cappedListener struct {
+	net.Listener
+	mu    sync.Mutex
+	total int
+	perIP map[string]int
+}
+
+func (l *cappedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+		l.mu.Lock()
+		ok := l.total < maxTCP && l.perIP[ip] < maxTCPPerIP
+		if ok {
+			l.total++
+			l.perIP[ip]++
+		}
+		l.mu.Unlock()
+		if !ok {
+			c.Close()
+			continue
+		}
+		_ = c.SetReadDeadline(time.Now().Add(tcpFirst))
+		return &cappedConn{Conn: c, l: l, ip: ip}, nil
+	}
+}
+
+type cappedConn struct {
+	net.Conn
+	l    *cappedListener
+	ip   string
+	once sync.Once
+}
+
+func (c *cappedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		_ = c.Conn.SetReadDeadline(time.Now().Add(tcpIdle))
+	}
+	return n, err
+}
+
+func (c *cappedConn) Close() error {
+	c.once.Do(func() {
+		c.l.mu.Lock()
+		c.l.total--
+		if c.l.perIP[c.ip]--; c.l.perIP[c.ip] <= 0 {
+			delete(c.l.perIP, c.ip)
+		}
+		c.l.mu.Unlock()
+	})
+	return c.Conn.Close()
 }
 
 // relays knows which session each open relay port belongs to.

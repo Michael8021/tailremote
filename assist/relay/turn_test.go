@@ -88,3 +88,50 @@ func TestTURNCredentialsEndWithSession(t *testing.T) {
 	}
 	eventually(t, "the live relay to stop", func() bool { return !arrives() })
 }
+
+// Idle connections are free for a stranger, so they may not pile up.
+func TestTURNCapsConnectionsPerAddress(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	capped := &cappedListener{Listener: l, perIP: map[string]int{}}
+	defer capped.Close()
+	accepted := make(chan net.Conn, 2*maxTCPPerIP)
+	go func() {
+		for {
+			c, err := capped.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	dial := func() net.Conn {
+		c, err := net.Dial("tcp4", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	var first net.Conn
+	for range maxTCPPerIP {
+		dial()
+		if c := <-accepted; first == nil {
+			first = c
+		}
+	}
+	extra := dial()
+	_ = extra.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := extra.Read(make([]byte, 1)); err == nil || len(accepted) != 0 {
+		t.Fatal("a connection over the limit stayed open")
+	}
+	first.Close()
+	first.Close() // Closing twice frees one place, not two.
+	dial()
+	<-accepted
+	if capped.total != maxTCPPerIP {
+		t.Fatalf("%d connections counted", capped.total)
+	}
+}

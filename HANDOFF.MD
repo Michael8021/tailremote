@@ -37,6 +37,9 @@
 - 对方装的是完整的 TailRemote，会有它的默认行为：开机自启、局域网直连默认开启。
 - 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，rebase 时保留。
 - 对方电脑不可信。网页文件由 relay 提供，不能从对方电脑转发；`/api` 响应要去掉 Cookie 并加 `CSP: sandbox`，否则对方能在已登录的域名里执行脚本。
+- 桌面页有 CSP，内联脚本靠每次随机的 nonce 放行。上游网页若新增内联脚本或外部资源，要同步改 `serveWeb`，端到端测试会因页面报错而失败。
+- 对方从“下载”文件夹直接运行 exe，旁边可能有恶意 DLL。链接参数 `/DEPENDENTLOADFLAG:0x800` 让静态依赖只从系统目录加载，新写的 `LoadLibrary` 也要带 `LOAD_LIBRARY_SEARCH_SYSTEM32`。
+- TURN 的 TCP 端口限制总连接数和单 IP 连接数，并清掉空闲连接。否则陌生人开一堆空连接就能耗尽文件句柄，网页也会打不开。
 - TURN 必须拒绝内网、回环和本机公网 IP，否则会变成访问 VPS 内部服务的跳板。
 - TURN 协议本身只在建立和续期时核对账号，会话结束后已建好的中转还会继续到过期。`turn.go` 记录每个中转端口属于哪次会话，结束时直接关掉，由 `TestTURNCredentialsEndWithSession` 守着。
 - 官方网页的 offer 不带候选地址，跨 NAT 打不通。`viewer.js` 会等到收集完再返回。

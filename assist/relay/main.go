@@ -388,8 +388,12 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/assist/", http.StatusSeeOther)
 		return
 	}
-	page, err := os.ReadFile(filepath.Join(s.cfg.webDir, "index.html"))
-	head := strings.Index(string(page), "<script")
+	raw, err := os.ReadFile(filepath.Join(s.cfg.webDir, "index.html"))
+	// Names, clipboard and files on this page come from a stranger's computer, so only the scripts
+	// written here may run, even if the web client ever puts such text into the page unescaped.
+	nonce := randomToken()
+	page := strings.ReplaceAll(string(raw), "<script>", `<script nonce="`+nonce+`">`)
+	head := strings.Index(page, "<script")
 	if err != nil || head < 0 {
 		http.Error(w, "web client missing", http.StatusInternalServerError)
 		return
@@ -398,7 +402,10 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	settings, _ := json.Marshal(map[string]any{"iceServers": ice, "relayOnly": s.cfg.relayOnly, "page": pageID})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, "%s<script>window.__trAssist=%s</script><script src=\"/assist/viewer.js\"></script>%s", page[:head], settings, page[head:])
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self'; "+
+		"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; "+
+		"form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+	fmt.Fprintf(w, "%s<script nonce=\"%s\">window.__trAssist=%s</script><script src=\"/assist/viewer.js\"></script>%s", page[:head], nonce, settings, page[head:])
 }
 
 func serveFile(w http.ResponseWriter, r *http.Request, name string) {

@@ -188,6 +188,10 @@ add_executable(TailRemote WIN32
 )
 tv_add_version_rc(TailRemote "TailRemote" "TailRemote" "TailRemote.exe")
 target_include_directories(TailRemote PRIVATE host assist panel installer ../shared)
+if(MSVC)
+  # People run this from their Downloads folder: a DLL dropped next to it must not be loaded.
+  target_link_options(TailRemote PRIVATE /DEPENDENTLOADFLAG:0x800)
+endif()
 target_link_libraries(TailRemote PRIVATE host comctl32 d2d1 dwrite uiautomationcore userenv)
 
 add_executable(tailremote-cli host/cli/CliMain.c)
