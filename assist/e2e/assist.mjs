@@ -64,10 +64,11 @@ try {
     // The ordinary app, started the way a person starts it.
     host = start(opt.host, [], { TAILREMOTE_ASSIST_SERVER: origin });
     ui('press', 'TabTailscale');
-    // The app's own web client, which the single exe carries inside itself.
-    for (const file of ['', 'app.js', 'i18n/de.json', 'style.css']) {
-      const response = await fetch('http://127.0.0.1:17581/' + file);
-      assert(response.ok && (await response.text()).length > 1000, `web client lacks ${file || 'its page'}`);
+    // The app's own web client, which the single exe carries inside itself, on the LAN port.
+    for (const file of ['', 'app.js', 'style.css', 'icon.svg']) {
+      const size = await until(() => fetch('http://127.0.0.1:7444/' + file).then(async (r) => r.ok && (await r.text()).length, () => 0),
+        `web client file ${file || 'index.html'}`);
+      assert(size > 1000, `web client file ${file} is cut short`);
     }
     shot('0-tailscale');
     ui('press', 'TabAssist');
