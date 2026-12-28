@@ -15,7 +15,7 @@
 | `tailrtc/src/ice_srflx.c` | 用媒体 socket 查询公网地址 |
 | `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端 |
 
-对上游文件的改动只有：`tailrtc` 的 CMake 和头文件，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderSelection.h`、`panel/*`。`web/` 不改。
+对上游文件的改动只有：`tailrtc` 的 CMake、头文件、`tailrtc.c`、`tailrtc_transport.c`，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderFrame.cpp`、`media/EncoderSelection.cpp/h`、`HostSessionRoutes.cpp`、`panel/*`。`web/` 不改。
 
 ## 分支
 
@@ -32,7 +32,7 @@
 - 等待连接码时，host 靠界面轮询判断界面还在，10 秒没消息就作废连接码。所以最小化时也要继续轮询。
 - 断开感知：relay 给每个打开的桌面页编号，`viewer.js` 在 `pagehide` 时上报，最后一页关掉就立即结束会话。刷新不算离开，因为浏览器拿到新页面后才卸载旧页面。网页崩溃或断网没有上报时，由 host 在 60 秒没有会话后结束。不要再加长保留时间，用户明确不要。
 - relay 仍保留 `deny` 和等待超时，是为了兼容已经发出去的旧版。
-- AMD 编码器的固定码率会用 `FF` 填充字节凑满带宽。H.264 用可变码率加 `MinQP 20` 就能解决（RX 5700、2560x1440、上限 50 Mbps：只动鼠标 50 → 2.3 Mbps，静止 6.7 → 约 0，画质差不到 1 dB）。AMD 的 HEVC 编码器经 Media Foundation 设置 `MinQP` 时只对首个 I 帧生效，P 帧仍降到 QP 0（驱动 32.0.21045.16010）；直接调用 AMF 并单独设 `HevcMinQP_P=20` 可以解决（只动鼠标 29 → 1 Mbps，也守动态码率），但要新写一套 AMF 编码后端，目前没做，“质量模式”又完全不守码率上限，所以 AMD 自动模式选 H.264，HDR、手动选 HEVC 或宽度超过 4096 时仍用 HEVC。
+- AMD 编码器的固定码率会用 `FF` 填充字节凑满带宽。要用可变码率加 QP 下限 20。H.264 经 Media Foundation 设 `MinQP` 即可（RX 5700、2560x1440、上限 50 Mbps：只动鼠标 50 → 2.3 Mbps，静止 6.7 → 约 0）。HEVC 经 Media Foundation 时 `MinQP` 只对首个 I 帧生效，P 帧仍降到 QP 0，所以 `media/AmfHevc.cpp` 直接调用显卡驱动自带的 AMF，分别设 I 帧和 P 帧的下限；AMF 打不开时退回 `hevc_mf`，此时自动模式选 H.264。AMF 能一次收很多帧，提交前要等在途的少于 2 帧，否则延迟变大，编码器测速也会把它判为不合格。头文件在 `windows/third_party/AMF`（MIT，v1.4.35），版本号要取头文件和驱动两者中较小的，旧驱动会拒绝更新的版本号。
 - 单 exe 由 `windows/portable.ps1` 把发布 ZIP 里压缩过的网页和许可证写进 exe 资源，`Server::embedded` 读取。浏览器可能把它存成 `TailRemote (1).exe`，所以重新启动自己要用 `executablePath()`，不能写死文件名。
 - 对方装的是完整的 TailRemote，会有它的默认行为：开机自启、局域网直连默认开启。
 - 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，rebase 时保留。
@@ -49,7 +49,8 @@
 - 免安装版不能假定已有防火墙放行规则。协助 host 传入 options，Host.cpp 跳过防火墙同步。核对实际 exe 路径、当前网络配置文件和 UDP 入站规则，不能用旧安装目录的规则判断。
 - 免安装版面板每次启动后首次点击“获取连接码”时检查当前 exe 的专用网络 LocalSubnet UDP 规则。缺失或目录变更时用独立的 --sync-assist-lan 请求 UAC，取消仍走正常 ICE 流程。不可调用原版 --sync-firewall 代替，它会同时管理全配置文件 UDP 和直连 TCP。验证用新目录，避免旧的手工规则掩盖问题。CI 在干净 Windows 上用单 exe 验证首次创建、重复执行和移动目录。
 - 六位码协助浮窗里的 Peer relay 指 WebRTC TURN。排查时看浏览器选中的 ICE 地址对和局域网候选的收发记录。代理分流的 DIRECT 只决定出站路径，Tailscale 的 ping 和 DERP 状态也不能证明协助媒体走哪条路。
-- 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。
+- 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。关掉代理后最多约 15 秒会自动切到直连。
+- 走中转时自动找直连：`viewer.js` 每 15 秒做一次不带中转的 ICE restart，引擎保留旧路径和旧凭据，新路径通了才切。找不到时画面不受影响，也不占用 TURN。host 在 `/api/offer` 的回答里带 `iceRestart: true` 才会这样做，旧版 exe 不受影响。重协商借用原版的 `/api/sessions/{id}/audio`。端到端测试用 `--find-direct`，需要本机环境可以打洞，不要用改写首个 offer 的地址来模拟“只有中转”，那样中转也不通。
 - 跨网打洞不能让对方电脑先把包发到控制端的 NAT：很多 NAT（移动网络实测如此）收到没发过包的对端来包后，会给控制端换一个外网端口，之前报的地址就失效，只能走中转。引擎前 4 秒的探测只用 TTL 4，刚好打开自己这边的 NAT；之后恢复正常 TTL。中转先连上也要继续探测直连地址（共 12 秒），否则切不过去。同一局域网和本机测试发现不了这个问题，改 ICE 后要真的跨网测。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - `viewer.js` 必须用 `bundlePolicy: 'max-bundle'`。否则浏览器给每条轨道各收集一组地址，实际只用第一组，而 offer 一凑齐就发，可能只带上没人用的端口，要等 15 秒重连才通。
@@ -60,7 +61,7 @@
 
 ```sh
 (cd assist && go test -race ./...)
-node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only]
+node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only | --find-direct]
 ```
 
 `.github/workflows/assist.yml` 编译 Windows 版，并用真实程序跑同一套端到端测试（`panel.ps1` 通过 UI Automation 点主界面），并上传界面截图。
