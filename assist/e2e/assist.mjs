@@ -108,6 +108,10 @@ try {
     ui('wait', 'AssistPrimary', label.allow);
     shot('3-request');
   }
+  let sessionID;
+  page.on('response', async (r) => {
+    if (r.url() === origin + '/api/offer' && r.ok()) ({ sessionID } = await r.json());
+  });
   const asked = Date.now();
   await allow();
   await page.waitForURL(origin + '/');
@@ -135,8 +139,8 @@ try {
   // Addresses of any other track are never used, but the host would try them.
   assert(!offer.split('\nm=').slice(2).some((track) => track.includes('a=candidate:')), 'offer carries addresses of unused transports');
   if (opt['relay-only']) assert(stats.local === 'relay', 'media bypassed TURN');
-  const shown = await page.evaluate(() => fetch('/api/sessions/any/stats').then((r) => r.json())).catch(() => ({}));
-  if (!windows) assert(shown.networkPath === ([stats.local, stats.remote].includes('relay') ? 'peer-relay' : 'direct'), 'wrong connection path shown');
+  const shown = await page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()), sessionID);
+  assert(shown.networkPath === ([stats.local, stats.remote].includes('relay') ? 'peer-relay' : 'direct'), 'wrong connection path shown');
   if (opt.shots) {
     mkdirSync(opt.shots, { recursive: true });
     await page.screenshot({ path: join(opt.shots, 'desktop.png') });
