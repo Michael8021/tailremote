@@ -486,6 +486,43 @@ static void run_nack_evicted_keyframe_scenario(void)
     tailrtc_sock_close(peer_sock);
 }
 
+static int socket_ttl(tailrtc_t *rtc)
+{
+    int ttl = 0;
+    socklen_t len = sizeof(ttl);
+#if defined(__APPLE__)
+    if (rtc->is_dual_stack) {
+        CHECK(getsockopt(rtc->sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &ttl, &len) == 0);
+        return ttl < 0 ? 64 : ttl;
+    }
+#endif
+    CHECK(getsockopt(rtc->sock, IPPROTO_IP, IP_TTL, (char *)&ttl, &len) == 0);
+    return ttl;
+}
+
+/* First checks stay near, everything else on the socket keeps its full reach, and it all ends. */
+static void run_nat_punch_scenario(void)
+{
+    tailrtc_t *rtc = tailrtc_create(&(tailrtc_config_t){0});
+    CHECK(rtc != NULL);
+    int before = socket_ttl(rtc);
+    CHECK(!tailrtc_punch_active(rtc, 1000));
+    tailrtc_punch_ttl(rtc, 1000, 1);
+    CHECK(socket_ttl(rtc) == before);
+
+    rtc->nat_punch = 1;
+    CHECK(tailrtc_punch_active(rtc, 1000));
+    tailrtc_punch_ttl(rtc, 1000, 1);
+    CHECK(socket_ttl(rtc) < 10);
+    tailrtc_punch_ttl(rtc, 1000, 0);
+    CHECK(socket_ttl(rtc) >= 64);
+    CHECK(tailrtc_punch_active(rtc, 6000));
+    tailrtc_punch_ttl(rtc, 6000, 1);
+    CHECK(socket_ttl(rtc) >= 64);
+    CHECK(!tailrtc_punch_active(rtc, 60000));
+    tailrtc_destroy(rtc);
+}
+
 int main(void)
 {
 #if defined(_WIN32)
@@ -517,6 +554,9 @@ int main(void)
 
     /* Scenario 8: Dual-stack candidate emission and IPv4-only socket filtering */
     run_ipv4_only_socket_candidate_filter_scenario();
+
+    /* Scenario 9: Hole punching across NATs */
+    run_nat_punch_scenario();
 
     printf("test_session: PASS\n");
     return 0;

@@ -384,6 +384,18 @@ static void send_stun_check_to(tailrtc_t *rtc, const struct sockaddr_storage *de
                  dest_len);
 }
 
+static void send_candidate_checks(tailrtc_t *rtc)
+{
+    uint64_t now = tailrtc_now_ms();
+    int punching = tailrtc_punch_active(rtc, now);
+    if (punching) tailrtc_punch_ttl(rtc, now, 1);
+    for (size_t i = 0; i < rtc->remote_candidate_count; i++) {
+        if (rtc->has_remote_addr && sockaddr_eq_storage(&rtc->remote_candidates[i], &rtc->remote_addr)) continue;
+        send_stun_check_to(rtc, &rtc->remote_candidates[i], rtc->remote_candidate_lens[i]);
+    }
+    if (punching) tailrtc_punch_ttl(rtc, now, 0);
+}
+
 static void send_outbound_stun_checks(tailrtc_t *rtc)
 {
     if (atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed) && rtc->has_remote_addr) {
@@ -396,9 +408,7 @@ static void send_outbound_stun_checks(tailrtc_t *rtc)
         return;
     }
 
-    for (size_t i = 0; i < rtc->remote_candidate_count; i++) {
-        send_stun_check_to(rtc, &rtc->remote_candidates[i], rtc->remote_candidate_lens[i]);
-    }
+    send_candidate_checks(rtc);
 }
 
 #if !defined(_WIN32)
@@ -633,6 +643,7 @@ static void *io_thread_main(void *arg)
 
     uint8_t rx_buf[2048];
     uint64_t last_stun_ms = 0;
+    uint64_t last_punch_ms = 0;
     uint64_t last_dtls_tick_ms = 0;
     uint64_t last_sr_ms = 0;
     int tx_backpressure = 0;
@@ -726,6 +737,11 @@ static void *io_thread_main(void *arg)
         if (now - last_stun_ms >= stun_interval) {
             send_outbound_stun_checks(rtc);
             last_stun_ms = now;
+        }
+        /* A relay often answers first; the direct path still has to be opened for the peer to move to it. */
+        if (ice_up && now - last_punch_ms >= 250ULL && tailrtc_punch_active(rtc, now)) {
+            send_candidate_checks(rtc);
+            last_punch_ms = now;
         }
 
         if (atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed) &&

@@ -12,6 +12,41 @@
 
 #define SRFLX_COOKIE 0x2112A442u
 
+/*
+ * Many NATs move a client to another port when a packet from the peer arrives before the client
+ * has sent one there, and the address the client told us is then wrong for good. We know the
+ * peer's address first, so until it has had time to start, our checks only travel far enough to
+ * open our own NAT. After that they go all the way, for a NAT of ours that is further out.
+ */
+#define PUNCH_NEAR_TTL 4
+#define PUNCH_NEAR_MS 4000u
+#define PUNCH_TOTAL_MS 12000u
+
+int tailrtc_punch_active(tailrtc_t *rtc, uint64_t now_ms)
+{
+    if (!rtc->nat_punch) {
+        return 0;
+    }
+    if (rtc->punch_start_ms == 0) {
+        rtc->punch_start_ms = now_ms;
+    }
+    return now_ms - rtc->punch_start_ms < PUNCH_TOTAL_MS;
+}
+
+void tailrtc_punch_ttl(tailrtc_t *rtc, uint64_t now_ms, int begin)
+{
+    if (!rtc->nat_punch || now_ms - rtc->punch_start_ms >= PUNCH_NEAR_MS + 1000u) {
+        return;
+    }
+    int ttl = begin && now_ms - rtc->punch_start_ms < PUNCH_NEAR_MS ? PUNCH_NEAR_TTL : 128;
+    (void)tailrtc_setsockopt(rtc->sock, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
+#if defined(__APPLE__)
+    if (rtc->is_dual_stack) {
+        (void)tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &ttl, sizeof(ttl));
+    }
+#endif
+}
+
 static int parse_binding_response(const uint8_t *pkt, size_t n, const uint8_t tx_id[12],
                                   char *ip_out, size_t ip_cap, uint16_t *port_out)
 {
@@ -103,6 +138,7 @@ int tailrtc_gather_srflx(tailrtc_t *rtc, const char *stun_ip4, uint16_t stun_por
         socklen_t from_len = sizeof(from);
         ssize_t n = tailrtc_recvfrom(rtc->sock, pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &from_len);
         if (n > 0 && parse_binding_response(pkt, (size_t)n, req + 8, ip_out, ip_cap, port_out) == 0) {
+            rtc->nat_punch = 1;
             return 0;
         }
     }

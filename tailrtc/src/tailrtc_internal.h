@@ -534,6 +534,8 @@ struct tailrtc_s {
     struct sockaddr_storage remote_candidates[TAILRTC_MAX_CANDIDATES];
     socklen_t remote_candidate_lens[TAILRTC_MAX_CANDIDATES];
     size_t remote_candidate_count;
+    int nat_punch;            /* Set once a public address was gathered (ice_srflx.c). */
+    uint64_t punch_start_ms;
     struct sockaddr_storage remote_addr;
     socklen_t remote_addr_len;
     int has_remote_addr;
@@ -677,5 +679,9 @@ uint64_t tailrtc_now_ms(void);
 uint64_t tailrtc_media_now_ms(void);
 uint64_t tailrtc_now_us(void);
 uint64_t tailrtc_now_unix_us(void);
+
+/* ice_srflx.c: opens the path to the peer behind another NAT; returns 1 while more is due. */
+int tailrtc_punch_active(tailrtc_t *rtc, uint64_t now_ms);
+void tailrtc_punch_ttl(tailrtc_t *rtc, uint64_t now_ms, int begin);
 
 #endif /* TAILRTC_INTERNAL_H */
