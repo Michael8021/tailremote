@@ -48,10 +48,11 @@ switch ($Action) {
     'press' { Press (Wait-Control $Rest[0] ($Rest | Select-Object -Skip 1)) }
     'wait' { [void](Wait-Control $Rest[0] ($Rest | Select-Object -Skip 1)) }
     'code' {
-        [Windows.Forms.Clipboard]::Clear()
+        # Another program may hold the clipboard for a moment.
+        [void](Wait-Until { try { [Windows.Forms.Clipboard]::Clear(); $true } catch { $false } } 'free clipboard')
         $copy = Wait-Control 'AssistPrimary' $Rest
         Press $copy
-        $code = Wait-Until { $t = [Windows.Forms.Clipboard]::GetText(); if ($t -match '^\d{6}$') { $t } } 'code on the clipboard'
+        $code = Wait-Until { try { $t = [Windows.Forms.Clipboard]::GetText() } catch { $t = '' }; if ($t -match '^\d{6}$') { $t } } 'code on the clipboard'
         "CODE $code"
     }
     'shot' {

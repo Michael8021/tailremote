@@ -52,6 +52,7 @@ node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost
 
 ## 状态（2026-12-28）
 
-- relay、网页、引擎改动已在 Mac 上端到端通过（直连和强制 TURN）。
-- Windows 端只在 Mac 上过了编译检查，还没有用 MSVC 编译或运行过。
-- relay 还没部署。
+- relay 已部署到自己的服务器并通过公网实测（直连和强制 TURN 都是 60 fps、零丢包）。部署细节、回退和登录信息在服务器自己的私有运维目录，不写在这里。
+- Windows 版已用 MSVC 编译，单元测试和界面测试通过，安装包约 550 KB。端到端结果看 `assist` 分支最新一次 Actions。
+- 还没用真实的两台异地 Windows 电脑试过。
+- relay 中转端口要避开系统临时端口（Linux 默认 32768 以上），否则流量统计和防火墙会误伤其他连接。

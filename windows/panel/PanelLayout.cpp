@@ -806,9 +806,9 @@ void applyAssist(std::string state, std::wstring code) {
     // Whatever was pressed or focused belongs to the previous buttons.
     if (pressedControl == AssistPrimary || pressedControl == AssistSecondary)
         pressedControl = 0;
-    if (focused == AssistPrimary)
-        focused = AssistSecondary;
     const bool asks = model.assistState == "request";
+    if (asks && focused == AssistPrimary)
+        focused = AssistSecondary;
     if (first || asks)
         shareTab = ShareTab::Assist;
     if (!asks)
