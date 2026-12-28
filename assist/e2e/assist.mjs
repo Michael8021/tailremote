@@ -127,10 +127,13 @@ try {
       width: video?.frameWidth, height: video?.frameHeight, codec: all.find((s) => s.id === video?.codecId)?.mimeType, inputSent: input?.messagesSent };
   });
   const answer = await page.evaluate(() => window.__pcs.at(-1).remoteDescription.sdp);
+  const offer = await page.evaluate(() => window.__pcs.at(-1).localDescription.sdp);
   console.log(JSON.stringify({ firstFrameMs, ...stats }));
   assert(stats.decoded > 0, 'no video decoded');
   assert(stats.inputSent > 0, 'no input sent');
   assert(answer.includes('typ srflx'), 'host did not offer its public address');
+  // Addresses of any other track are never used, but the host would try them.
+  assert(!offer.split('\nm=').slice(2).some((track) => track.includes('a=candidate:')), 'offer carries addresses of unused transports');
   if (opt['relay-only']) assert(stats.local === 'relay', 'media bypassed TURN');
   if (opt.shots) {
     mkdirSync(opt.shots, { recursive: true });

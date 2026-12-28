@@ -6,7 +6,9 @@
   if (Native) {
     window.RTCPeerConnection = class extends Native {
       constructor(config = {}) {
-        super({ ...config, iceServers, iceTransportPolicy: relayOnly ? 'relay' : 'all' });
+        // One transport for everything. Otherwise each track gathers its own addresses, only the
+        // first track's are used, and the host may be given ones that nobody listens on.
+        super({ ...config, iceServers, iceTransportPolicy: relayOnly ? 'relay' : 'all', bundlePolicy: 'max-bundle' });
       }
 
       async setLocalDescription(...args) {
