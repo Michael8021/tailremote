@@ -35,6 +35,7 @@
 - 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，rebase 时保留。
 - 对方电脑不可信。网页文件由 relay 提供，不能从对方电脑转发；`/api` 响应要去掉 Cookie 并加 `CSP: sandbox`，否则对方能在已登录的域名里执行脚本。
 - TURN 必须拒绝内网、回环和本机公网 IP，否则会变成访问 VPS 内部服务的跳板。
+- TURN 协议本身只在建立和续期时核对账号，会话结束后已建好的中转还会继续到过期。`turn.go` 记录每个中转端口属于哪次会话，结束时直接关掉，由 `TestTURNCredentialsEndWithSession` 守着。
 - 官方网页的 offer 不带候选地址，跨 NAT 打不通。`viewer.js` 会等到收集完再返回。
 - 隧道帧格式有两份实现：`assist/internal/tunnel` 和 `AssistTunnel.cpp`，要一起改。
 - 持有 `hub.mu` 时不能写网络，对方卡住会拖住所有人。

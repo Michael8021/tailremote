@@ -93,6 +93,7 @@ type hub struct {
 	agents map[string]*agent // By key.
 	codes  map[string]*agent
 	now    func() time.Time
+	onEnd  func(turnUser string) // Cuts media still being relayed. Must not need hub.mu.
 }
 
 func newHub() *hub {
@@ -144,6 +145,9 @@ func (h *hub) endLocked(a *agent, reason string) {
 	delete(h.agents, a.key)
 	delete(h.codes, a.code)
 	h.detachViewerLocked(a, reason)
+	if h.onEnd != nil && a.turnUser != "" {
+		h.onEnd(a.turnUser)
+	}
 	if a.transport != nil {
 		go a.transport.CloseIdleConnections() // Writes to the host; never under the hub lock.
 	}

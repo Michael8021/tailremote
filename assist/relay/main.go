@@ -510,7 +510,7 @@ func main() {
 	turnServer, err := startTURN(turnConfig{
 		listenIP: *turnListen, publicIP: cfg.publicIP, port: cfg.turnPort,
 		minPort: uint16(*minPort), maxPort: uint16(*maxPort), allowPrivate: *privatePeers,
-	}, s.hub.turnPassword)
+	}, s.hub)
 	if err != nil {
 		log.Fatal("TURN: ", err)
 	}
