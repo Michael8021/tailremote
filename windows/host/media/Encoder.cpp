@@ -191,7 +191,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
 
     software_ = (backend == "h264_mf_software");
     vbrRateControl_ = false;
-    nvencVbr_ = false;
+    qpFloorVbr_ = false;
     const bool hevc = backend.starts_with("hevc_");
     hdr_ = hdr && hevc && !software_;
     if (!encodeDevice) encodeDevice = device;
@@ -261,7 +261,9 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         LUID luid{};
         if (!adapterInfo(encodeDevice, luid, vendorId, err)) return false;
         vbrRateControl_ = (vendorId == 0x8086);
-        nvencVbr_ = (vendorId == 0x10DE);
+        // CBR pads a still picture up to the full bitrate. With variable rate and a QP floor the
+        // stream shrinks to almost nothing once the picture is sharp.
+        qpFloorVbr_ = (vendorId == 0x10DE || vendorId == kVendorAmd);
         if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
                        "Set adapter LUID", err))
             return false;
@@ -355,13 +357,13 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     st_->mft.As(&codecApi_);
-    const UINT32 rcMode = (vbrRateControl_ || nvencVbr_)
+    const UINT32 rcMode = (vbrRateControl_ || qpFloorVbr_)
         ? eAVEncCommonRateControlMode_PeakConstrainedVBR
         : eAVEncCommonRateControlMode_CBR;
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
-    } else if (nvencVbr_) {
+    } else if (qpFloorVbr_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     } else {
@@ -450,7 +452,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
-    } else if (nvencVbr_) {
+    } else if (qpFloorVbr_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }

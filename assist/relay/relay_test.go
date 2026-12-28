@@ -299,6 +299,37 @@ func TestApprovalAndProxy(t *testing.T) {
 	}
 }
 
+func TestClosingTheLastPageEndsTheSession(t *testing.T) {
+	f := newFixture(t)
+	c, h, _ := f.active()
+	open := func() string {
+		_, body, _ := c.do("GET", "/", nil, "")
+		_, rest, _ := strings.Cut(body, `"page":"`)
+		id, _, _ := strings.Cut(rest, `"`)
+		if id == "" {
+			t.Fatal(body)
+		}
+		return id
+	}
+	leave := func(page string) { c.post("/assist/leave", map[string]string{"page": page}) }
+
+	first := open()
+	reloaded := open()
+	second := open()
+	leave(first)
+	leave(first)
+	leave("unknown")
+	leave(second)
+	if s := c.state(); s["state"] != "active" {
+		t.Fatal("ended with a page still open: ", s)
+	}
+	leave(reloaded)
+	h.expect(t, "end")
+	if s, _, _ := c.do("GET", "/api/status", nil, ""); s != 409 {
+		t.Fatal(s)
+	}
+}
+
 func TestDenyIssuesNewCode(t *testing.T) {
 	f := newFixture(t)
 	h := f.host("")

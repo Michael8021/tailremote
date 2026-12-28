@@ -396,11 +396,31 @@ bool Response::file(const std::wstring& path, std::string type) {
 void Server::mount(const std::wstring& path) {
     root = fs::canonicalPath(path);
 }
+View Server::embedded(View path) {
+    // "i18n/de.json" is the resource WEB_I18N_DE_JSON.
+    std::wstring name = L"WEB_";
+    for (unsigned char c : path) name.push_back(isalnum(c) ? static_cast<wchar_t>(toupper(c)) : L'_');
+    HRSRC found = FindResourceW(nullptr, name.c_str(), RT_RCDATA);
+    HGLOBAL data = found ? LoadResource(nullptr, found) : nullptr;
+    if (!data) return {};
+    return {static_cast<const char*>(LockResource(data)), SizeofResource(nullptr, found)};
+}
 bool Server::staticFile(const std::string& path, Response& res) const {
-    if (root.empty()) return false;
+    static const Fields types{{".html","text/html"},{".js","text/javascript"},{".css","text/css"},
+                              {".webp","image/webp"},{".png","image/png"},{".svg","image/svg+xml"}};
+    const auto typeOf = [](const std::string& ext) {
+        auto it = types.find(lower(ext));
+        return it == types.end() ? std::string("application/octet-stream") : it->second;
+    };
     View rest(path);
     rest.remove_prefix(1);
     if (rest.empty()) rest = "index.html";
+    if (const View data = embedded(rest); !data.empty()) {
+        const auto dot = rest.rfind('.');
+        res.set_content(std::string(data), typeOf(std::string(dot == rest.npos ? View{} : rest.substr(dot))));
+        return true;
+    }
+    if (root.empty()) return false;
     std::wstring file = root;
     while (!rest.empty()) {
         auto part = take(rest, '/');
@@ -423,10 +443,7 @@ bool Server::staticFile(const std::string& path, Response& res) const {
         if (c < 0x80) ext.push_back(static_cast<char>(c));
         else { ext.clear(); break; }
     }
-    static const Fields types{{".html","text/html"},{".js","text/javascript"},{".css","text/css"},
-                              {".webp","image/webp"},{".png","image/png"},{".svg","image/svg+xml"}};
-    auto it = types.find(lower(ext));
-    return res.file(file, it == types.end() ? "application/octet-stream" : it->second);
+    return res.file(file, typeOf(ext));
 }
 
 void Server::serve(SOCKET s, std::string peer, int port) {

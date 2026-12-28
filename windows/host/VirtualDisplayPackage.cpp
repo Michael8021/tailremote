@@ -2,6 +2,7 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "ProtectedFs.h"
+#include "Tailnet.h"
 #include "updater/Updater.h"
 #include "WinFs.h"
 #include <windows.h>
@@ -324,9 +325,7 @@ InstallResult downloadAndInstallDriver(HWND parentHwnd,
     }
 
     if (onStage) onStage("installing");
-    wchar_t selfPath[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
-    auto hostExe = fs::join(fs::parentPath(selfPath), L"TailRemote.exe");
+    auto hostExe = executablePath();
     if (!fs::exists(hostExe)) {
         fs::removeAll(prep.workDir);
         res.error = "TailRemote.exe not found next to panel.";

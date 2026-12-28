@@ -27,7 +27,6 @@ float toggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
 bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false, assistCopied = false;
-ULONGLONG assistChangedAt = 0;
 bool hasFetched = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;

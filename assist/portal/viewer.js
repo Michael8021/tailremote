@@ -1,7 +1,7 @@
 // Runs before the TailRemote web client on assist pages: adds STUN/TURN and makes the
 // offer carry its candidates, because the host sits behind a NAT and cannot be dialed first.
 (() => {
-  const { iceServers, relayOnly } = window.__trAssist;
+  const { iceServers, relayOnly, page } = window.__trAssist;
   const Native = window.RTCPeerConnection;
   let latest = null;
   if (Native) {
@@ -48,6 +48,10 @@
     }
     return Response.json(record);
   };
+
+  // Closing the last page ends the session at once instead of leaving the other computer open.
+  window.addEventListener('pagehide', () => navigator.sendBeacon('/assist/leave', JSON.stringify({ page })));
+  window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload(); });
 
   setInterval(async () => {
     try {

@@ -378,5 +378,6 @@ inline bool configureServeWith(const Tailnet& net, std::string& err, TailnetErrK
     return runTailscale(L"serve --bg --https=7443 http://127.0.0.1:17581", ignored, err, kindOut);
 }
 
+std::wstring executablePath(); // A browser may have saved the portable exe under another name.
 std::wstring executableDirectory();
 } // namespace tv

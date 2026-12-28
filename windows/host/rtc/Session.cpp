@@ -313,8 +313,12 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         const std::string requested = toUpperAscii(codec);
         const bool autoSelect = requested.empty() || requested == "AUTO";
         const std::string prefUpper = toUpperAscii(preferredCodec);
+        // AMD's HEVC encoder ignores the QP floor and spends tens of Mbps on a nearly still desktop;
+        // its H.264 encoder does not. Beyond 4096 pixels only HEVC keeps the full resolution.
+        const bool h264Saves = display_.vendor == kVendorAmd &&
+                               display_.bounds.right - display_.bounds.left <= 4096;
         const bool asksH265 = (!autoSelect && (requested == "H265" || requested == "HEVC")) ||
-                              (autoSelect && (prefUpper == "H265" || prefUpper == "HEVC" || (hdr && display_.hdr)));
+                              (autoSelect && ((!h264Saves && (prefUpper == "H265" || prefUpper == "HEVC")) || (hdr && display_.hdr)));
         const bool hasHevc = asksH265 ? rtc_.ensureHevcSupported() : rtc_.hevcSupported();
         const bool wantH265 = asksH265 && hasHevc;
         const bool wantMain10 = hdr && display_.hdr && wantH265;

@@ -60,6 +60,7 @@ type agent struct {
 	viewer    *viewer
 	link      *link
 	lostSince time.Time
+	pages     map[string]bool // Open desktop pages.
 	transport *http.Transport
 }
 
@@ -190,7 +191,7 @@ func (h *hub) register(ip string, hello message, l *link) (*agent, error) {
 	if len(h.agents) >= maxAgents || same >= maxAgentsPerIP {
 		return nil, errors.New("too many hosts")
 	}
-	a := &agent{key: randomToken(), ip: ip, name: cleanName(hello.Name), link: l}
+	a := &agent{key: randomToken(), ip: ip, name: cleanName(hello.Name), link: l, pages: map[string]bool{}}
 	a.transport = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			h.mu.Lock()
@@ -266,6 +267,17 @@ func (h *hub) sweep() {
 			h.sendCodeLocked(a)
 		case a.state == stateActive && a.link == nil && now.Sub(a.lostSince) > resumeWindow:
 			h.endLocked(a, "closed")
+		}
+	}
+}
+
+// closePageLocked ends the session with its last page. Reloading is not leaving: a browser
+// unloads a page only once the next one has arrived, and that one is counted by then.
+func (h *hub) closePageLocked(a *agent, page string) {
+	if a.pages[page] {
+		delete(a.pages, page)
+		if len(a.pages) == 0 {
+			h.endLocked(a, "")
 		}
 	}
 }

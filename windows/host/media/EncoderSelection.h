@@ -72,8 +72,10 @@ inline bool isHardwareEncoderImplementation(std::string_view implementation) {
     return !implementation.empty() && implementation != "h264_mf_software";
 }
 
+inline constexpr uint32_t kVendorAmd = 0x1002u;
+
 inline bool useBt709SdrTransfer(uint32_t vendorId, std::string_view friendlyName) {
-    return vendorId == 0x1002u ||
+    return vendorId == kVendorAmd ||
            friendlyName.find("AMD") != std::string_view::npos ||
            friendlyName.find("AMF") != std::string_view::npos;
 }

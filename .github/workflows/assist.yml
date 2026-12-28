@@ -50,18 +50,19 @@ jobs:
           npm install -g --ignore-scripts "esbuild@$env:ESBUILD_VERSION" terser@5.44.1
           $env:ESBUILD_PATH = Get-ChildItem (npm root -g).Trim() -Recurse -Filter esbuild.exe | Select-Object -First 1 -ExpandProperty FullName
           ./windows/release.ps1 -Version $env:VERSION -Cache "$env:RUNNER_TEMP\build" -SkipBuild
+          ./windows/portable.ps1 -Zip (Get-Item dist/*-windows-x64.zip).FullName -Out dist/TailRemote.exe
       - name: Verify portable LAN firewall scope, repeat and folder move
         shell: pwsh
-        run: ./assist/e2e/firewall.ps1 -Zip (Get-Item dist/*-windows-x64.zip).FullName
+        run: ./assist/e2e/firewall.ps1 -Exe dist/TailRemote.exe
       # Artifacts of a public repository are public, and the installer names the relay.
       # Decrypt: openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass file:KEY -in FILE.enc -out FILE
-      - name: Encrypt installer and portable ZIP
+      - name: Encrypt installer and portable exe
         shell: bash
         env:
           PACKAGE_KEY: ${{ secrets.ASSIST_PACKAGE_KEY }}
         run: |
           test -n "$PACKAGE_KEY"
-          for package in dist/*-setup.exe dist/*-windows-x64.zip; do
+          for package in dist/*-setup.exe dist/TailRemote.exe; do
             openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PACKAGE_KEY -in "$package" -out "$package.enc"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -69,7 +70,7 @@ jobs:
           name: installer-encrypted
           path: |
             dist/*-setup.exe.enc
-            dist/*-windows-x64.zip.enc
+            dist/TailRemote.exe.enc
           if-no-files-found: error
       - name: Panel smoke test
         shell: pwsh
@@ -85,8 +86,11 @@ jobs:
           Push-Location assist/e2e
           npm install --no-audit --no-fund
           Pop-Location
+          # Alone in a folder and renamed by the browser, as people will run it.
+          $single = New-Item -ItemType Directory "$env:RUNNER_TEMP/Downloads"
+          Copy-Item dist/TailRemote.exe "$single/TailRemote (1).exe"
           foreach ($mode in @(@(), @('--relay-only'))) {
-            node assist/e2e/assist.mjs --relay dist/relay.exe --host "$env:OUT_DIR/TailRemote.exe" --channel msedge --shots shots @mode
+            node assist/e2e/assist.mjs --relay dist/relay.exe --host "$single/TailRemote (1).exe" --channel msedge --shots shots @mode
             if ($LASTEXITCODE -ne 0) { throw 'assist end-to-end test failed' }
           }
       - name: End to end in Chinese

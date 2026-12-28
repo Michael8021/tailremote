@@ -38,7 +38,6 @@ public:
     Tunnel& operator=(const Tunnel&) = delete;
 
     void allow(uint16_t port, const std::string& token);
-    void deny();
 
 private:
     struct Stream;

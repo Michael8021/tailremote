@@ -81,7 +81,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     if (!test) options = nullptr;
     const AssistOptions* assist = options ? options->assist : nullptr;
     auto web = options && !options->webDirOverride.empty() ? options->webDirOverride : fs::join(executableDirectory(), L"Web");
-    if (!assist && !fs::exists(fs::join(web, L"index.html"))) {
+    if (!assist && http::Server::embedded("index.html").empty() && !fs::exists(fs::join(web, L"index.html"))) {
         if (errOut) *errOut = "Missing Web assets";
         return false;
     }

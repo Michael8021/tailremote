@@ -166,7 +166,7 @@ void waitForServiceHost(DWORD timeoutMs) {
 
 bool spawnPanelProcess(const wchar_t* params, PROCESS_INFORMATION& pi) {
     auto dir = tv::executableDirectory();
-    auto app = tv::fs::join(dir, L"TailRemote.exe");
+    auto app = tv::executablePath();
     std::wstring cmdLine = L"\"" + app + L"\" --panel";
     if (params && *params) {
         cmdLine += L" ";

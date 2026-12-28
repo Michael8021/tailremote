@@ -32,7 +32,6 @@ func main() {
 	stunPort := flag.String("stun-port", "3478", "")
 	hostIP := flag.String("host-ip", "127.0.0.1", "LAN address offered as host candidate")
 	video := flag.String("video", "", "H.264 file")
-	ask := flag.Bool("ask", false, "wait for Enter before allowing")
 	flag.Parse()
 
 	const token = "devhost-token-devhost-token-devhost"
@@ -133,13 +132,7 @@ func main() {
 		case "code":
 			log.Print("CODE ", msg.Code)
 		case "request":
-			go func() {
-				if *ask {
-					log.Print("press Enter to allow")
-					_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-				}
-				say(map[string]string{"type": "allow", "token": token})
-			}()
+			say(map[string]string{"type": "allow", "token": token})
 		case "end":
 			log.Print("ended")
 			return

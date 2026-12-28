@@ -253,7 +253,7 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var body struct{ Password, Code string }
+	var body struct{ Password, Code, Page string }
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
 		fail(w, http.StatusBadRequest, "request")
 		return
@@ -263,6 +263,13 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 		s.login(w, r, body.Password)
 	case "connect":
 		s.connect(w, r, body.Code)
+	case "leave":
+		s.hub.mu.Lock()
+		if v := s.viewerLocked(r); v != nil && v.agent != nil {
+			s.hub.closePageLocked(v.agent, body.Page)
+		}
+		s.hub.mu.Unlock()
+		writeJSON(w, http.StatusOK, struct{}{})
 	case "end":
 		s.hub.mu.Lock()
 		if v := s.viewerLocked(r); v != nil {
@@ -361,6 +368,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hub.mu.Lock()
 	var ice []map[string]any
+	var pageID string
 	if v := s.viewerLocked(r); v != nil && v.agent != nil && v.agent.state == stateActive {
 		addr := net.JoinHostPort(s.cfg.turnHost, fmt.Sprint(s.cfg.turnPort))
 		ice = []map[string]any{
@@ -369,6 +377,10 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 				"urls":     []string{"turn:" + addr + "?transport=udp", "turn:" + addr + "?transport=tcp"},
 				"username": v.agent.turnUser, "credential": v.agent.turnPass,
 			},
+		}
+		if r.Method == http.MethodGet {
+			pageID = randomToken()
+			v.agent.pages[pageID] = true
 		}
 	}
 	s.hub.mu.Unlock()
@@ -383,7 +395,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// json.Marshal escapes <, > and &, so the value cannot leave the script element.
-	settings, _ := json.Marshal(map[string]any{"iceServers": ice, "relayOnly": s.cfg.relayOnly})
+	settings, _ := json.Marshal(map[string]any{"iceServers": ice, "relayOnly": s.cfg.relayOnly, "page": pageID})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	fmt.Fprintf(w, "%s<script>window.__trAssist=%s</script><script src=\"/assist/viewer.js\"></script>%s", page[:head], settings, page[head:])

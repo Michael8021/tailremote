@@ -735,7 +735,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             allowInline = bootstrapped || isDirectCookieValid(r, tok);
         }
         if (allowInline && r.method == "GET") {
-            std::string html = readSmallFile(fs::join(web, L"index.html"));
+            std::string html(http::Server::embedded("index.html"));
+            if (html.empty()) html = readSmallFile(fs::join(web, L"index.html"));
             auto pos = html.find("<script");
             if (!html.empty() && pos != std::string::npos) {
                 auto statusDoc = buildStatusDoc(r);
@@ -746,7 +747,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 return;
             }
         }
-        if (!res.file(fs::join(web, L"index.html"), "text/html; charset=utf-8")) res.status = 404;
+        if (const auto html = http::Server::embedded("index.html"); !html.empty())
+            res.set_content(std::string(html), "text/html; charset=utf-8");
+        else if (!res.file(fs::join(web, L"index.html"), "text/html; charset=utf-8")) res.status = 404;
     };
     srv.Get("/", serveIndexHtml);
     srv.Get("/index.html", serveIndexHtml);

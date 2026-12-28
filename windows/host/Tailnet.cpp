@@ -54,12 +54,16 @@ bool isTailscaleInstalled() {
     return !resolveTailscaleExe().empty();
 }
 
-std::wstring executableDirectory() {
+std::wstring executablePath() {
     std::wstring path(32768, L'\0');
     auto n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
     if (!n || n == path.size()) return {};
     path.resize(n);
-    return fs::parentPath(path);
+    return path;
+}
+
+std::wstring executableDirectory() {
+    return fs::parentPath(executablePath());
 }
 
 bool tailscale(std::wstring args, std::string& output, std::string& err, TailnetErrKind* kindOut) {

@@ -510,9 +510,7 @@ void activate(int id) {
         render();
         HWND owner = window;
         std::thread([owner, enable] {
-            wchar_t selfPath[MAX_PATH]{};
-            GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
-            auto hostExe = tv::fs::join(tv::fs::parentPath(selfPath), L"TailRemote.exe");
+            auto hostExe = tv::executablePath();
             SHELLEXECUTEINFOW sei{sizeof sei};
             sei.fMask = SEE_MASK_NOCLOSEPROCESS;
             sei.hwnd = owner;
@@ -587,17 +585,13 @@ void activate(int id) {
     case AssistPrimary: {
         if (model.assistState == "code") {
             copyTextToClipboard(model.assistCode, 15);
-        } else if (model.assistState == "request") {
-            // A click meant for the button that was here a moment ago must not let anyone in.
-            if (GetTickCount64() - assistChangedAt > 700)
-                sendAssist("allow");
         } else {
             sendAssist("start");
         }
         return;
     }
     case AssistSecondary: {
-        sendAssist(model.assistState == "request" ? "deny" : "stop");
+        sendAssist("stop");
         return;
     }
     case TabTailscale:

@@ -72,6 +72,8 @@ public:
     void Post(std::string path, StreamHandler h) { routes.push_back({"POST", std::move(path), {}, std::move(h)}); }
     void set_pre_routing_handler(PreRoute h) { pre = std::move(h); }
     void mount(const std::wstring& path);
+    // The web client inside the exe itself, as release.ps1 puts it into the single-file build.
+    static std::string_view embedded(std::string_view path);
     int bind_to_any_port(const char* address) { return bind(address, 0); }
     bool bind_to_port(const char* address, int port) { return bind(address, port) > 0; }
     void listen_after_bind();

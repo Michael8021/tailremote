@@ -60,7 +60,10 @@ async function submit(event, path, body, view) {
   try {
     const result = await call(path, body);
     if (result.error) show(view, result.error);
-    else await refresh();
+    else {
+      if (path === 'connect') show('waiting'); // The desktop opens by itself from here, however fast the host is.
+      await refresh();
+    }
   } catch {
     show(view, 'network');
   } finally {

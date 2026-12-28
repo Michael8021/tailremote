@@ -78,9 +78,6 @@ void Tunnel::allow(uint16_t port, const std::string& token) {
     send(doc.dump(), true);
 }
 
-void Tunnel::deny() {
-    send("{\"type\":\"deny\"}", true);
-}
 
 bool Tunnel::sleepUnlessStopping(int ms) {
     std::unique_lock lock(mutex_);

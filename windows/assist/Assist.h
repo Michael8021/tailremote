@@ -11,10 +11,10 @@ namespace tv::assist {
 // False when the build names no relay (TAILREMOTE_ASSIST_SERVER); the feature is then absent.
 bool configured();
 
-enum class Text { Tab, Title, GetCode, Connecting, Copy, Request, Allow, Deny, Active, End, Offline, Failed };
+enum class Text { Tab, Title, GetCode, Connecting, Copy, Active, End, Offline, Failed };
 std::wstring text(std::string_view language, Text id);
 
-// Owns the relay link and, once allowed, the second host that serves it.
+// Owns the relay link and, once the code is used, the second host that serves it.
 // Only the local panel can reach it, through GET and POST /api/assist.
 class Controller {
 public:

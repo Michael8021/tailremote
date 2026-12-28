@@ -17,8 +17,8 @@ const { values: opt } = parseArgs({
 });
 const windows = process.platform === 'win32';
 // --zh: the host was built to show Chinese.
-const label = opt.zh ? { get: '获取连接码', copy: '复制', cancel: '取消', allow: '允许', end: '结束' }
-  : { get: 'Get code', copy: 'Copy', cancel: 'Cancel', allow: 'Allow', end: 'End' };
+const label = opt.zh ? { get: '获取连接码', copy: '复制', cancel: '取消', end: '结束' }
+  : { get: 'Get code', copy: 'Copy', cancel: 'Cancel', end: 'End' };
 const repo = fileURLToPath(new URL('../..', import.meta.url));
 const here = fileURLToPath(new URL('.', import.meta.url));
 const origin = `http://127.0.0.1:${opt.port}`;
@@ -59,11 +59,16 @@ try {
   ]);
   await until(() => relay.log.includes('assist relay'), 'relay start');
 
-  let code, allow;
+  let code;
   if (windows) {
     // The ordinary app, started the way a person starts it.
     host = start(opt.host, [], { TAILREMOTE_ASSIST_SERVER: origin });
     ui('press', 'TabTailscale');
+    // The app's own web client, which the single exe carries inside itself.
+    for (const file of ['', 'app.js', 'i18n/de.json', 'style.css']) {
+      const response = await fetch('http://127.0.0.1:17581/' + file);
+      assert(response.ok && (await response.text()).length > 1000, `web client lacks ${file || 'its page'}`);
+    }
     shot('0-tailscale');
     ui('press', 'TabAssist');
     ui('wait', 'AssistPrimary', label.get);
@@ -72,20 +77,16 @@ try {
     ui('wait', 'AssistPrimary', label.copy);
     shot('2-code');
     code = ui('code', label.copy).match(/CODE (\d{6})/)[1];
-    ui('press', 'TabTailscale'); // The request must bring its own tab back.
-    allow = () => ui('press', 'AssistPrimary', label.allow);
+    ui('press', 'TabTailscale'); // The session must bring its own tab back.
   } else {
     host = start(opt.host, ['-relay', `${origin.replace('http', 'ws')}/assist/agent`, '-engine', opt.engine, '-stun-ip', lan,
-      '-stun-port', String(turnPort), '-host-ip', lan, '-video', opt.video, '-ask']);
+      '-stun-port', String(turnPort), '-host-ip', lan, '-video', opt.video]);
     code = (await until(() => host.log.match(/CODE (\d{6})/), 'code'))[1];
-    allow = async () => {
-      await until(() => host.log.includes('press Enter'), 'request');
-      host.stdin.write('\n');
-    };
   }
 
   browser = await chromium.launch({ channel: opt.channel, args: ['--autoplay-policy=no-user-gesture-required'] });
-  page = await browser.newPage({ viewport: { width: 1000, height: 640 } });
+  const context = await browser.newContext({ viewport: { width: 1000, height: 640 } });
+  page = await context.newPage();
   const problems = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
   page.on('pageerror', (e) => problems.push(String(e)));
@@ -99,25 +100,18 @@ try {
   await page.click('#login button');
   await page.waitForSelector('#connect:not([hidden])');
   await page.type('#code', code);
-  await page.click('#connect button');
-  await page.waitForSelector('#waiting:not([hidden])');
-  assert(await page.evaluate(() => fetch('/api/status').then((r) => r.status)) === 409, 'reachable before approval');
+  assert(await page.evaluate(() => fetch('/api/status').then((r) => r.status)) === 409, 'reachable without a code');
   problems.length = 0; // The refusal just provoked is logged by the browser.
-
-  if (windows) {
-    ui('wait', 'AssistPrimary', label.allow);
-    shot('3-request');
-  }
   let sessionID;
   page.on('response', async (r) => {
     if (r.url() === origin + '/api/offer' && r.ok()) ({ sessionID } = await r.json());
   });
   const asked = Date.now();
-  await allow();
+  await page.click('#connect button');
   await page.waitForURL(origin + '/');
   await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth > 0, null, { timeout: 30000 });
   const firstFrameMs = Date.now() - asked;
-  if (windows) shot('4-active');
+  if (windows) shot('3-active');
   await page.mouse.move(400, 300);
   await page.mouse.click(420, 320);
   await page.waitForTimeout(5000);
@@ -147,13 +141,32 @@ try {
   }
   assert(problems.length === 0, 'page errors: ' + problems.join(' | '));
 
+  // Reloading keeps the session; closing the page ends it for both sides at once.
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth > 0, null, { timeout: 30000 });
+  const portal = await context.newPage();
+  await portal.goto(origin + '/assist/');
+  const status = () => portal.evaluate(() => fetch('/api/status').then((r) => r.status));
+  assert(await status() === 200, 'reloading ended the session');
+  const closed = Date.now();
+  await page.close({ runBeforeUnload: true });
+  if (windows) ui('wait', 'AssistPrimary', label.get);
+  else await until(() => host.log.includes('ended'), 'host told about the closed page', 5000);
+  console.log(JSON.stringify({ hostFreeMs: Date.now() - closed }));
+  assert(await status() === 409, 'still reachable after closing the page');
+
   // The person ends it: the viewer must fall back to the portal and lose access.
-  if (windows) ui('press', 'AssistSecondary', label.end);
-  else host.kill();
-  if (!windows) await page.evaluate(() => fetch('/assist/end', { method: 'POST', body: '{}' }));
-  await page.waitForURL(origin + '/assist/', { timeout: 10000 });
-  assert(await page.evaluate(() => fetch('/api/status').then((r) => r.status)) === 409, 'still reachable after the end');
   if (windows) {
+    ui('press', 'AssistPrimary', label.get);
+    code = ui('code', label.copy).match(/CODE (\d{6})/)[1];
+    page = portal;
+    await page.waitForSelector('#connect:not([hidden])');
+    await page.fill('#code', code);
+    await page.click('#connect button');
+    await page.waitForURL(origin + '/');
+    ui('press', 'AssistSecondary', label.end);
+    await page.waitForURL(origin + '/assist/', { timeout: 10000 });
+    assert(await status() === 409, 'still reachable after the end');
     ui('press', 'AssistPrimary', label.get); // Ready for the next session.
     ui('press', 'AssistSecondary', label.cancel);
     assert(host.exitCode === null, 'the app went away with the session');

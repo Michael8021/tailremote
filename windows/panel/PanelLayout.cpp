@@ -172,7 +172,7 @@ std::wstring assistText(tv::assist::Text id) { return tv::assist::text(model.lan
 
 bool assistWaiting() {
     const auto &s = model.assistState;
-    return s == "connecting" || s == "code" || s == "request" || s == "starting";
+    return s == "connecting" || s == "code" || s == "starting";
 }
 
 // Header segments: centered, or squeezed between the status pill and window buttons at large text sizes.
@@ -487,10 +487,6 @@ static bool renderAssist() {
             title.insert(3, L" ");
         primary = assistCopied ? T(tv::i18n::Key::BtnCopied) : assistText(tv::assist::Text::Copy);
         secondary = T(tv::i18n::Key::VddCancelBtn);
-    } else if (s == "request") {
-        title = assistText(Request);
-        primary = assistText(Allow);
-        secondary = assistText(Deny);
     } else if (s == "starting") {
         title = T(tv::i18n::Key::StatusStarting);
         secondary = T(tv::i18n::Key::VddCancelBtn);
@@ -795,33 +791,30 @@ void render(bool forceLayout) {
 
 void applyAssist(std::string state, std::wstring code) {
     const bool changed = state != model.assistState;
+    const auto connected = [](const std::string &s) { return s == "starting" || s == "active"; };
+    const bool joined = connected(state) && !connected(model.assistState);
     const bool first = !hasFetched;
     model.assistState = std::move(state);
     model.assistCode = std::move(code);
     if (!changed)
         return;
-    assistChangedAt = GetTickCount64();
     assistCopied = false;
     KillTimer(window, 15);
     // Whatever was pressed or focused belongs to the previous buttons.
     if (pressedControl == AssistPrimary || pressedControl == AssistSecondary)
         pressedControl = 0;
-    const bool asks = model.assistState == "request";
-    if (asks && focused == AssistPrimary)
-        focused = AssistSecondary;
-    if (first || asks)
+    if (first || joined)
         shareTab = ShareTab::Assist;
-    if (!asks)
+    if (!joined)
         return;
+    // Show who is in control and how to end it, without taking the focus from either person.
     if (portWindow)
         DestroyWindow(portWindow);
     scrollY = 0;
     if (IsIconic(window))
-        ShowWindow(window, SW_RESTORE);
-    // Windows may refuse the focus; the window still has to be on top and noticed.
+        ShowWindow(window, SW_SHOWNOACTIVATE);
     SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetForegroundWindow(window);
     FLASHWINFO flash{sizeof flash, window, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
     FlashWindowEx(&flash);
 }
