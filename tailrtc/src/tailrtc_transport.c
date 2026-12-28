@@ -107,6 +107,7 @@ static int set_active_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, 
         return -1;
     }
     int peer_changed = (!rtc->has_remote_addr || !sockaddr_eq_storage(&rtc->remote_addr, peer));
+    if (peer_changed) rtc->ice_active = rtc->ice_latest;
     rtc->remote_addr = *peer;
     rtc->remote_addr_len = peer_len;
     rtc->has_remote_addr = 1;
@@ -340,8 +341,25 @@ static void on_dtls_completed(tailrtc_t *rtc, tailrtc_srtp_keys_t *keys)
     fire_cb_void(rtc, rtc->config.on_connected);
 }
 
+static void apply_ice_restart(tailrtc_t *rtc)
+{
+    if (!atomic_load_explicit(&rtc->restart_pending, memory_order_acquire)) return;
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    atomic_store_explicit(&rtc->restart_pending, 0, memory_order_relaxed);
+    rtc->ice_latest = rtc->ice_restart.creds;
+    memcpy(rtc->remote_candidates, rtc->ice_restart.candidates, sizeof(rtc->remote_candidates));
+    memcpy(rtc->remote_candidate_lens, rtc->ice_restart.candidate_lens, sizeof(rtc->remote_candidate_lens));
+    rtc->remote_candidate_count = rtc->ice_restart.candidate_count;
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    if (!rtc->has_remote_addr) rtc->ice_active = rtc->ice_latest;
+    rtc->pending_peer_count = 0;
+    rtc->punch_start_ms = 0;
+}
+
 static void send_stun_check_to(tailrtc_t *rtc, const struct sockaddr_storage *dest, socklen_t dest_len)
 {
+    const tailrtc_ice_creds_t *creds = rtc->has_remote_addr && sockaddr_eq_storage(dest, &rtc->remote_addr)
+        ? &rtc->ice_active : &rtc->ice_latest;
     if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
         !tailrtc_is_tailscale_sockaddr(dest)) {
         return;
@@ -360,9 +378,9 @@ static void send_stun_check_to(tailrtc_t *rtc, const struct sockaddr_storage *de
     }
 
     int req_len = tailrtc_stun_build_binding_request(
-        rtc->offer.remote_ufrag,
-        rtc->local_ufrag,
-        rtc->offer.remote_pwd,
+        creds->remote_ufrag,
+        creds->local_ufrag,
+        creds->remote_pwd,
         rtc->ice_tie_breaker,
         tx_id,
         req,
@@ -513,16 +531,28 @@ static int handle_rx_stun(tailrtc_t *rtc, const uint8_t *rx_buf, size_t n,
 {
     uint8_t stun_resp[128];
     int is_req = 0, use_cand = 0, is_resp = 0, matched_tx_idx = -1, stun_err = 0;
-    int rlen = tailrtc_stun_handle_packet(
-        rx_buf, n, (const struct sockaddr *)from,
-        rtc->local_ufrag, rtc->local_pwd, rtc->offer.remote_ufrag, rtc->offer.remote_pwd,
-        rtc->stun_txs, rtc->stun_tx_count, stun_resp, sizeof(stun_resp),
-        &is_req, &use_cand, &is_resp, &matched_tx_idx, &stun_err);
+    int from_active = rtc->has_remote_addr && sockaddr_eq_storage(from, &rtc->remote_addr);
+    const tailrtc_ice_creds_t *creds = &rtc->ice_latest;
+    int rlen = -1;
+    for (int older = 0; older < 2; older++) {
+        /* Before the switch to a restarted path, the old one is still checked with its own credentials. */
+        if (older) {
+            if (!from_active) break;
+            creds = &rtc->ice_active;
+        }
+        rlen = tailrtc_stun_handle_packet(
+            rx_buf, n, (const struct sockaddr *)from,
+            creds->local_ufrag, creds->local_pwd, creds->remote_ufrag, creds->remote_pwd,
+            rtc->stun_txs, rtc->stun_tx_count, stun_resp, sizeof(stun_resp),
+            &is_req, &use_cand, &is_resp, &matched_tx_idx, &stun_err);
+        if (rlen >= 0) break;
+    }
     if (rlen > 0) {
         (void)tailrtc_sendto(rtc->sock, stun_resp, (size_t)rlen, 0,
                              (const struct sockaddr *)from, from_len);
     }
     if (rlen < 0) return 0;
+    if (from_active && creds == &rtc->ice_latest && (is_req || is_resp)) rtc->ice_active = rtc->ice_latest;
 
     uint64_t matched_sent_us = 0;
     if (matched_tx_idx >= 0 && (size_t)matched_tx_idx < TAILRTC_STUN_TX_RING) {
@@ -650,6 +680,7 @@ static void *io_thread_main(void *arg)
 
     while (!atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
         int sock_readable = 0;
+        apply_ice_restart(rtc);
         if (io_wait_events(rtc, tx_backpressure, &sock_readable) != 0) {
             break;
         }

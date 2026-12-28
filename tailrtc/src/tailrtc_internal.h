@@ -497,6 +497,14 @@ typedef struct tailrtc_rtp_hist_entry_s {
     uint8_t data[TAILRTC_SLAB_SLOT_SIZE];
 } tailrtc_rtp_hist_entry_t;
 
+/* The credentials of one ICE generation, for both ends. */
+typedef struct {
+    char local_ufrag[16];
+    char local_pwd[32];
+    char remote_ufrag[257];
+    char remote_pwd[257];
+} tailrtc_ice_creds_t;
+
 struct tailrtc_s {
     tailrtc_config_t config;
 
@@ -544,6 +552,19 @@ struct tailrtc_s {
     size_t pending_peer_count;
     int dtls_rx_seen;
     uint64_t last_consent_ms;
+
+    /* An ICE restart keeps media on the old path, with its old credentials, until a new path works.
+     * Both sets belong to the I/O thread; a restart is handed over in ice_restart. */
+    tailrtc_ice_creds_t ice_latest;
+    tailrtc_ice_creds_t ice_active;     /* Of the path in remote_addr. */
+    tailrtc_mutex_t restart_lock;
+    _Atomic int restart_pending;
+    struct {
+        tailrtc_ice_creds_t creds;
+        struct sockaddr_storage candidates[TAILRTC_MAX_CANDIDATES];
+        socklen_t candidate_lens[TAILRTC_MAX_CANDIDATES];
+        size_t candidate_count;
+    } ice_restart;
 
     tailrtc_dtls_t *dtls;
     tailrtc_sctp_t *sctp;

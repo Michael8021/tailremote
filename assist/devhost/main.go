@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -72,6 +73,28 @@ func main() {
 			}},
 		})
 	})
+	var engineIn io.Writer
+	var engineOut *bufio.Reader
+	exchange := func(offer string) (string, error) {
+		if _, err := io.WriteString(engineIn, offer+"\x00"); err != nil {
+			return "", err
+		}
+		answer, err := engineOut.ReadString(0)
+		return strings.TrimSuffix(answer, "\x00"), err
+	}
+	h.HandleFunc("POST /api/sessions/s1/audio", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ SDP string }
+		if json.NewDecoder(r.Body).Decode(&in) != nil || engineIn == nil {
+			http.Error(w, "bad", 400)
+			return
+		}
+		sdp, err := exchange(in.SDP)
+		if err != nil || sdp == "" {
+			http.Error(w, "engine", 400)
+			return
+		}
+		reply(w, map[string]string{"sdp": sdp})
+	})
 	h.HandleFunc("POST /api/offer", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ SDP string }
 		if json.NewDecoder(r.Body).Decode(&in) != nil {
@@ -84,20 +107,21 @@ func main() {
 			}
 		}
 		cmd := exec.Command(*engine, *stunIP, *stunPort, *hostIP, *video, "60")
-		cmd.Stdin = strings.NewReader(in.SDP)
 		cmd.Stderr = os.Stderr
-		out, err := cmd.StdoutPipe()
-		if err != nil || cmd.Start() != nil {
+		stdin, inErr := cmd.StdinPipe()
+		stdout, outErr := cmd.StdoutPipe()
+		if inErr != nil || outErr != nil || cmd.Start() != nil {
 			http.Error(w, "engine", 500)
 			return
 		}
-		var sdp strings.Builder
-		if _, err := bufio.NewReader(out).WriteTo(&sdp); err != nil || sdp.Len() == 0 {
+		engineIn, engineOut = stdin, bufio.NewReader(stdout)
+		sdp, err := exchange(in.SDP)
+		if err != nil || sdp == "" {
 			http.Error(w, "engine", 500)
 			return
 		}
 		go func() { log.Print("engine exit: ", cmd.Wait()) }()
-		reply(w, map[string]string{"sessionID": "s1", "sdp": sdp.String()})
+		reply(w, map[string]any{"sessionID": "s1", "sdp": sdp, "iceRestart": true})
 	})
 	h.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { reply(w, map[string]any{}) })
 	go func() {

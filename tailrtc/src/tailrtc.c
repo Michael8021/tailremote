@@ -178,6 +178,7 @@ void tailrtc_free_resources(tailrtc_t *rtc)
 #endif
 
     tailrtc_mutex_destroy(&rtc->send_lock);
+    tailrtc_mutex_destroy(&rtc->restart_lock);
     tailrtc_mutex_destroy(&rtc->audio_lock);
     tailrtc_mutex_destroy(&rtc->stats_lock);
     free(rtc);
@@ -212,6 +213,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     if (rtc->config.min_bitrate_bps == 0) rtc->config.min_bitrate_bps = 300000u;
 
     tailrtc_mutex_init(&rtc->send_lock);
+    tailrtc_mutex_init(&rtc->restart_lock);
     tailrtc_mutex_init(&rtc->audio_lock);
     tailrtc_mutex_init(&rtc->stats_lock);
     tailrtc_slab_init(&rtc->tx_slab);
@@ -485,6 +487,51 @@ static int generate_session_answer(const tailrtc_t *rtc,
     return tailrtc_sdp_generate_answer(&ap, answer_buf, answer_cap);
 }
 
+static size_t load_remote_candidates(const tailrtc_t *rtc, const tailrtc_sdp_offer_t *offer,
+                                     struct sockaddr_storage *out, socklen_t *out_lens)
+{
+    int tailscale_only = atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire);
+    size_t count = 0;
+    for (size_t i = 0; i < offer->candidate_count && count < TAILRTC_MAX_CANDIDATES; i++) {
+        struct sockaddr_storage raw;
+        memset(&raw, 0, sizeof(raw));
+        struct in_addr a4;
+        struct in6_addr a6;
+        if (inet_pton(AF_INET, offer->candidates[i].ip, &a4) == 1) {
+            struct sockaddr_in *sa4 = (struct sockaddr_in *)&raw;
+            sa4->sin_family = AF_INET;
+            sa4->sin_port = htons(offer->candidates[i].port);
+            sa4->sin_addr = a4;
+        } else if (inet_pton(AF_INET6, offer->candidates[i].ip, &a6) == 1) {
+            struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&raw;
+            sa6->sin6_family = AF_INET6;
+            sa6->sin6_port = htons(offer->candidates[i].port);
+            sa6->sin6_addr = a6;
+        } else {
+            continue;
+        }
+        if (tailscale_only && !tailrtc_is_tailscale_sockaddr(&raw)) {
+            continue;
+        }
+        struct sockaddr_storage norm;
+        socklen_t norm_len = 0;
+        if (tailrtc_normalize_peer_addr(rtc, &raw, &norm, &norm_len) == 0) {
+            out[count] = norm;
+            out_lens[count] = norm_len;
+            count++;
+        }
+    }
+    return count;
+}
+
+static void fill_ice_creds(const tailrtc_t *rtc, const tailrtc_sdp_offer_t *offer, tailrtc_ice_creds_t *out)
+{
+    memcpy(out->local_ufrag, rtc->local_ufrag, sizeof(out->local_ufrag));
+    memcpy(out->local_pwd, rtc->local_pwd, sizeof(out->local_pwd));
+    memcpy(out->remote_ufrag, offer->remote_ufrag, sizeof(out->remote_ufrag));
+    memcpy(out->remote_pwd, offer->remote_pwd, sizeof(out->remote_pwd));
+}
+
 int tailrtc_handle_offer(tailrtc_t *rtc,
                          const char *offer_sdp,
                          const char *const *host_ips,
@@ -517,37 +564,10 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
     rtc->local_is_dtls_server = (rtc->offer.remote_setup == TAILRTC_SETUP_PASSIVE) ? 0 : 1;
 #endif
 
-    int tailscale_only = atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire);
-    rtc->remote_candidate_count = 0;
-    for (size_t i = 0; i < rtc->offer.candidate_count && rtc->remote_candidate_count < TAILRTC_MAX_CANDIDATES; i++) {
-        struct sockaddr_storage raw;
-        memset(&raw, 0, sizeof(raw));
-        struct in_addr a4;
-        struct in6_addr a6;
-        if (inet_pton(AF_INET, rtc->offer.candidates[i].ip, &a4) == 1) {
-            struct sockaddr_in *sa4 = (struct sockaddr_in *)&raw;
-            sa4->sin_family = AF_INET;
-            sa4->sin_port = htons(rtc->offer.candidates[i].port);
-            sa4->sin_addr = a4;
-        } else if (inet_pton(AF_INET6, rtc->offer.candidates[i].ip, &a6) == 1) {
-            struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&raw;
-            sa6->sin6_family = AF_INET6;
-            sa6->sin6_port = htons(rtc->offer.candidates[i].port);
-            sa6->sin6_addr = a6;
-        } else {
-            continue;
-        }
-        if (tailscale_only && !tailrtc_is_tailscale_sockaddr(&raw)) {
-            continue;
-        }
-        struct sockaddr_storage norm;
-        socklen_t norm_len = 0;
-        if (tailrtc_normalize_peer_addr(rtc, &raw, &norm, &norm_len) == 0) {
-            rtc->remote_candidates[rtc->remote_candidate_count] = norm;
-            rtc->remote_candidate_lens[rtc->remote_candidate_count] = norm_len;
-            rtc->remote_candidate_count++;
-        }
-    }
+    rtc->remote_candidate_count = load_remote_candidates(rtc, &rtc->offer, rtc->remote_candidates,
+                                                         rtc->remote_candidate_lens);
+    fill_ice_creds(rtc, &rtc->offer, &rtc->ice_latest);
+    rtc->ice_active = rtc->ice_latest;
 
     uint16_t max_payload = rtc->config.mtu > 40 ? (uint16_t)(rtc->config.mtu - 20u) : 1180u;
     if (max_payload > 1180u) {
@@ -690,6 +710,18 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
     new_offer.fb_ccm_fir = rtc->offer.fb_ccm_fir;
     new_offer.fb_transport_cc = rtc->offer.fb_transport_cc;
 
+    /* New credentials mean an ICE restart (RFC 8445 section 9), which needs new ones here too. */
+    int restart = strcmp(new_offer.remote_ufrag, rtc->offer.remote_ufrag) != 0 ||
+                  strcmp(new_offer.remote_pwd, rtc->offer.remote_pwd) != 0;
+    char old_ufrag[sizeof(rtc->local_ufrag)], old_pwd[sizeof(rtc->local_pwd)];
+    memcpy(old_ufrag, rtc->local_ufrag, sizeof(old_ufrag));
+    memcpy(old_pwd, rtc->local_pwd, sizeof(old_pwd));
+    if (restart && (random_alnum(rtc->local_ufrag, 8) != 0 || random_alnum(rtc->local_pwd, 24) != 0)) {
+        memcpy(rtc->local_ufrag, old_ufrag, sizeof(old_ufrag));
+        memcpy(rtc->local_pwd, old_pwd, sizeof(old_pwd));
+        return -5;
+    }
+
     rtc->sdp_version++;
 
     int audio_enabled = tailrtc_sdp_audio_send_enabled(&new_offer);
@@ -697,7 +729,21 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
                                 (new_offer.has_application && rtc->sctp != NULL) ? 1 : 0,
                                 host_ips, host_ip_count,
                                 answer_buf, answer_cap) != 0) {
+        memcpy(rtc->local_ufrag, old_ufrag, sizeof(old_ufrag));
+        memcpy(rtc->local_pwd, old_pwd, sizeof(old_pwd));
         return -5;
+    }
+
+    if (restart) {
+        memcpy(rtc->offer.remote_ufrag, new_offer.remote_ufrag, sizeof(rtc->offer.remote_ufrag));
+        memcpy(rtc->offer.remote_pwd, new_offer.remote_pwd, sizeof(rtc->offer.remote_pwd));
+        tailrtc_mutex_lock(&rtc->restart_lock);
+        fill_ice_creds(rtc, &new_offer, &rtc->ice_restart.creds);
+        rtc->ice_restart.candidate_count = load_remote_candidates(rtc, &new_offer, rtc->ice_restart.candidates,
+                                                                  rtc->ice_restart.candidate_lens);
+        atomic_store_explicit(&rtc->restart_pending, 1, memory_order_release);
+        tailrtc_mutex_unlock(&rtc->restart_lock);
+        tailrtc_wake_io_thread(rtc);
     }
 
     if (new_offer.has_application) {

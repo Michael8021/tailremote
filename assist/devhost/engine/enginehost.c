@@ -1,6 +1,8 @@
-/* Test peer: answers one SDP offer with the real TailRTC engine and streams a looped H.264 file.
- * usage: enginehost <stun-ip> <stun-port> <host-ip> <file.h264> <fps>; offer on stdin until EOF. */
+/* Test peer: answers SDP offers with the real TailRTC engine and streams a looped H.264 file.
+ * usage: enginehost <stun-ip> <stun-port> <host-ip> <file.h264> <fps>
+ * Each offer on stdin and each answer on stdout ends with a NUL. Later offers restart ICE. */
 #include "tailrtc.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,32 +23,53 @@ static uint64_t now_us(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
+static tailrtc_t *rtc;
+static const char *ips[1];
+static char public_line[160];
+static char offer[65536], answer[32768];
+static int read_offer(void) {
+    size_t n = 0;
+    for (int c; n < sizeof(offer) - 1 && (c = getchar()) != 0; offer[n++] = (char)c) if (c == EOF) return 0;
+    offer[n] = 0;
+    return 1;
+}
+static void print_answer(void) {
+    char *eoc = strstr(answer, "a=end-of-candidates");
+    if (eoc) printf("%.*s%s%s", (int)(eoc - answer), answer, public_line, eoc);
+    else printf("%s", answer);
+    putchar(0);
+    fflush(stdout);
+}
+static void *later_offers(void *u) {
+    while (read_offer()) {
+        int rc = tailrtc_renegotiate_offer(rtc, offer, ips, 1, answer, sizeof(answer));
+        fprintf(stderr, "ice restart %d\n", rc);
+        if (rc != 0) answer[0] = 0;
+        print_answer();
+    }
+    return u;
+}
 int main(int argc, char **argv) {
     if (argc != 6) return 2;
-    static char offer[65536], answer[32768];
-    size_t n = fread(offer, 1, sizeof(offer) - 1, stdin);
-    offer[n] = 0;
+    if (!read_offer()) return 2;
     tailrtc_config_t cfg = {0};
     cfg.on_datachannel_message = on_dc;
     cfg.on_connected = on_up;
     cfg.on_disconnected = on_down;
     cfg.on_request_keyframe = on_key;
     cfg.max_bitrate_bps = 20000000;
-    tailrtc_t *rtc = tailrtc_create(&cfg);
+    rtc = tailrtc_create(&cfg);
     if (!rtc) return 3;
     char ip[64];
     uint16_t port = 0;
     int have = tailrtc_gather_srflx(rtc, argv[1], (uint16_t)atoi(argv[2]), 1500, ip, sizeof(ip), &port) == 0;
     fprintf(stderr, "srflx %s:%u local %u\n", have ? ip : "none", port, tailrtc_local_port(rtc));
-    const char *ips[1] = {argv[3]};
+    ips[0] = argv[3];
+    if (have) snprintf(public_line, sizeof(public_line), "a=candidate:99 1 udp 1694498815 %s %u typ srflx raddr 0.0.0.0 rport 0\r\n", ip, port);
     if (tailrtc_handle_offer(rtc, offer, ips, 1, answer, sizeof(answer)) != 0) return 4;
-    char *eoc = strstr(answer, "a=end-of-candidates");
-    if (have && eoc) {
-        printf("%.*sa=candidate:99 1 udp 1694498815 %s %u typ srflx raddr 0.0.0.0 rport 0\r\n%s",
-               (int)(eoc - answer), answer, ip, port, eoc);
-    } else printf("%s", answer);
-    fflush(stdout);
-    fclose(stdout);
+    print_answer();
+    pthread_t reader;
+    pthread_create(&reader, NULL, later_offers, NULL);
 
     FILE *f = fopen(argv[4], "rb");
     if (!f) return 5;
@@ -85,5 +108,5 @@ int main(int argc, char **argv) {
         if (t0 > now) usleep((useconds_t)(t0 - now)); else t0 = now;
     }
     tailrtc_destroy(rtc);
-    return 0;
+    _exit(0); /* The reader still waits on stdin. */
 }

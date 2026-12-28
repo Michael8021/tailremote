@@ -295,7 +295,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
-                  .set("sdp", sdp);
+                  .set("sdp", sdp)
+                  .set("iceRestart", true);
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {

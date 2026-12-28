@@ -1,5 +1,6 @@
 // End to end: real relay, real web client in Chromium, and an assist host.
-//   node assist.mjs --relay <bin> --host <TailRemote.exe | devhost> [--engine <bin> --video <h264>] [--relay-only]
+//   node assist.mjs --relay <bin> --host <TailRemote.exe | devhost> [--engine <bin> --video <h264>] [--relay-only | --find-direct]
+// --find-direct: only the relay works at first; the session must move to a direct path once there is one.
 import { chromium } from 'playwright';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { parseArgs } from 'node:util';
 const { values: opt } = parseArgs({
   options: {
     relay: { type: 'string' }, host: { type: 'string' }, engine: { type: 'string' }, video: { type: 'string' },
-    'relay-only': { type: 'boolean', default: false }, port: { type: 'string', default: '18790' },
+    'relay-only': { type: 'boolean', default: false }, 'find-direct': { type: 'boolean', default: false }, port: { type: 'string', default: '18790' },
     channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false },
   },
 });
@@ -91,11 +92,13 @@ try {
   const problems = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
   page.on('pageerror', (e) => problems.push(String(e)));
-  await page.addInitScript(() => {
+  await page.addInitScript((relayFirst) => {
     const Native = window.RTCPeerConnection;
     window.__pcs = [];
-    window.RTCPeerConnection = class extends Native { constructor(...a) { super(...a); window.__pcs.push(this); } };
-  });
+    window.RTCPeerConnection = class extends Native {
+      constructor(config) { super(relayFirst ? { ...config, iceTransportPolicy: 'relay' } : config); window.__pcs.push(this); }
+    };
+  }, opt['find-direct']);
   await page.goto(origin + '/');
   await page.fill('#login:not([hidden]) #password', password);
   await page.click('#login button');
@@ -104,6 +107,20 @@ try {
   assert(await page.evaluate(() => fetch('/api/status').then((r) => r.status)) === 409, 'reachable without a code');
   problems.length = 0; // The refusal just provoked is logged by the browser.
   let sessionID;
+  let blocked = opt['find-direct'];
+  const attempts = [];
+  if (blocked) {
+    // During a search neither side learns where the other really is.
+    const hide = (sdp) => sdp.replace(/^(a=candidate:(?:\S+ ){4})\S+ (\d+) typ (host|srflx).*$/gm, '$1192.0.2.1 $2 typ $3');
+    await page.route(/\/api\/sessions\/[^/]+\/audio$/, async (route) => {
+      const hidden = blocked;
+      const body = route.request().postDataJSON();
+      attempts.push({ hidden, relay: body.sdp.includes('typ relay') });
+      const response = await route.fetch(hidden ? { postData: { ...body, sdp: hide(body.sdp) } } : {});
+      const answer = await response.json();
+      await route.fulfill({ response, json: hidden && answer.sdp ? { ...answer, sdp: hide(answer.sdp) } : answer });
+    });
+  }
   page.on('response', async (r) => {
     if (r.url() === origin + '/api/offer' && r.ok()) ({ sessionID } = await r.json());
   });
@@ -116,9 +133,34 @@ try {
   await page.mouse.move(400, 300);
   await page.mouse.click(420, 320);
   await page.waitForTimeout(5000);
+  if (opt['find-direct']) {
+    const pathShown = () => page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()).then((s) => s.networkPath), sessionID);
+    assert(await pathShown() === 'peer-relay', 'did not start on the relay');
+    await page.evaluate(() => {
+      window.__gap = 0;
+      let last = performance.now();
+      const video = document.querySelector('#screen');
+      const frame = (now) => { window.__gap = Math.max(window.__gap, now - last); last = now; video.requestVideoFrameCallback(frame); };
+      video.requestVideoFrameCallback(frame);
+    });
+    const gap = () => page.evaluate(() => { const gap = Math.round(window.__gap); window.__gap = 0; return gap; });
+    await until(() => attempts.length >= 1, 'first search for a direct path', 40000);
+    await page.waitForTimeout(14000);
+    const failedSearchGapMs = await gap();
+    assert(await pathShown() === 'peer-relay', 'left the relay without a direct path');
+    blocked = false;
+    const open = Date.now();
+    await until(async () => await pathShown() === 'direct', 'switch to the direct path', 40000);
+    const switchMs = Date.now() - open;
+    await page.waitForTimeout(35000); // Longer than the consent check: the old path must not be needed any more.
+    assert(await pathShown() === 'direct', 'did not stay on the direct path');
+    console.log(JSON.stringify({ failedSearchGapMs, switchMs, switchGapMs: await gap(), attempts: attempts.length }));
+    assert(!attempts.some((a) => a.relay), 'a search used the relay');
+    assert(await page.evaluate(() => window.__pcs.length) === 1, 'the session was rebuilt');
+  }
   const stats = await page.evaluate(async () => {
     const all = [...(await window.__pcs.at(-1).getStats()).values()];
-    const pair = all.find((s) => s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated);
+    const pair = all.find((s) => s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated && s.id === (all.find((t) => t.type === 'transport')?.selectedCandidatePairId ?? s.id));
     const video = all.find((s) => s.type === 'inbound-rtp' && s.kind === 'video');
     const type = (id) => all.find((s) => s.id === id)?.candidateType;
     const input = all.find((s) => s.type === 'data-channel' && s.label === 'input');

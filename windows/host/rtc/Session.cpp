@@ -291,22 +291,6 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         return false;
     }
 
-    auto extractSdpAttr = [](const std::string& sdp, std::string_view key) -> std::string {
-        size_t pos = 0;
-        while (pos < sdp.size()) {
-            size_t end = sdp.find('\n', pos);
-            if (end == std::string::npos) end = sdp.size();
-            size_t len = end - pos;
-            if (len > 0 && sdp[pos + len - 1] == '\r') --len;
-            std::string_view line(sdp.data() + pos, len);
-            if (line.size() > key.size() && line.substr(0, key.size()) == key) {
-                return std::string(line.substr(key.size()));
-            }
-            pos = end + 1;
-        }
-        return {};
-    };
-
     std::string answerBuf(32768, '\0');
 
     if (!offered_.load(std::memory_order_acquire)) {
@@ -349,15 +333,9 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
             return false;
         }
         if (hasPublic) {
-            answerBuf.resize(std::strlen(answerBuf.c_str()));
-            const auto at = answerBuf.find("a=end-of-candidates");
-            if (at != std::string::npos) {
-                answerBuf.insert(at, "a=candidate:99 1 udp 1694498815 " + std::string(publicIp) + " " +
-                                     std::to_string(publicPort) + " typ srflx raddr 0.0.0.0 rport 0\r\n");
-            }
+            publicCandidate_ = "a=candidate:99 1 udp 1694498815 " + std::string(publicIp) + " " +
+                               std::to_string(publicPort) + " typ srflx raddr 0.0.0.0 rport 0\r\n";
         }
-        remoteIceUfrag_ = extractSdpAttr(offer, "a=ice-ufrag:");
-        remoteIcePwd_ = extractSdpAttr(offer, "a=ice-pwd:");
         offered_.store(true, std::memory_order_release);
         rateConfigured_ = true;
 
@@ -382,13 +360,6 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         startVideoLocked(encCodec, h264Profile, fitPolicy_, hdrPipeline);
         syncAudioLocked(audio && st.audio_enabled != 0);
     } else {
-        const std::string newUfrag = extractSdpAttr(offer, "a=ice-ufrag:");
-        const std::string newPwd = extractSdpAttr(offer, "a=ice-pwd:");
-        if ((!remoteIceUfrag_.empty() && !newUfrag.empty() && newUfrag != remoteIceUfrag_) ||
-            (!remoteIcePwd_.empty() && !newPwd.empty() && newPwd != remoteIcePwd_)) {
-            errOut = "ICE restart requires a new session";
-            return false;
-        }
         int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                            answerBuf.data(), answerBuf.size());
         if (rc != 0) {
@@ -401,6 +372,8 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
     }
 
     answerBuf.resize(std::strlen(answerBuf.c_str()));
+    const auto at = answerBuf.find("a=end-of-candidates");
+    if (at != std::string::npos) answerBuf.insert(at, publicCandidate_);
     sdpOut = std::move(answerBuf);
     return true;
 }

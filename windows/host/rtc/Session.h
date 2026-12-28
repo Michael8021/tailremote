@@ -105,8 +105,7 @@ private:
     int fps_, maxBitrate_, startBitrate_;
     std::atomic_bool offered_{false};
     bool rateConfigured_ = false;
-    std::string remoteIceUfrag_;
-    std::string remoteIcePwd_;
+    std::string publicCandidate_; // SDP line with this side's public address, for every answer.
     std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};
