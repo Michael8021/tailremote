@@ -26,7 +26,8 @@ float currentCardH = 124.0f, targetCardH = 124.0f;
 float toggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
-bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false;
+bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false, assistCopied = false;
+ULONGLONG assistChangedAt = 0;
 bool hasFetched = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
@@ -45,7 +46,7 @@ int width = 520, height = 434;
 std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole, TsGetTailscale,
+    std::vector<int> order{TabTailscale, TabDirect, TabAssist, AssistSecondary, AssistPrimary, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole, TsGetTailscale,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
@@ -126,7 +127,7 @@ static LRESULT onCreate(HWND w) {
     targetCardH = currentCardH;
     toggleAnim = model.directEnabled ? 1.0f : 0.0f;
 
-    tabAnim = shareTab == ShareTab::Direct ? 1.f : 0.f;
+    tabAnim = float(shareTab);
     MARGINS margins{0, 0, 1, 0};
     DwmExtendFrameIntoClientArea(w, &margins);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
@@ -418,7 +419,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return handlePanelTimer(w, a);
     case WM_DESTROY:
         RemovePropW(w, L"TailRemote.ApiPort");
-        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u})
+        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u, 15u})
             KillTimer(w, tid);
         if (portWindow && IsWindow(portWindow))
             DestroyWindow(portWindow);

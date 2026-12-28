@@ -23,7 +23,13 @@ struct Rtc {
     void startHevcProbe();
     bool hevcSupported() const { return hevc_.load(std::memory_order_acquire); }
     bool ensureHevcSupported();
+    // Set before any session exists; makes answers carry the public address as well.
+    void setStunServer(std::string ip, uint16_t port) { stunIp_ = std::move(ip); stunPort_ = port; }
+    const std::string& stunIp() const { return stunIp_; }
+    uint16_t stunPort() const { return stunPort_; }
 private:
+    std::string stunIp_;
+    uint16_t stunPort_ = 0;
     std::atomic_bool hevc_{false};
     std::atomic_bool probeStarted_{false};
     std::thread probeThread_;

@@ -68,13 +68,15 @@ ShareTab loadShareTab() {
             ERROR_SUCCESS &&
         _wcsicmp(buf, L"direct") == 0)
         return ShareTab::Direct;
+    if (tv::assist::configured() && _wcsicmp(buf, L"assist") == 0)
+        return ShareTab::Assist;
     return ShareTab::Tailscale;
 }
 
 void saveShareTab(ShareTab tab) {
     if (panel::isIsolated())
         return;
-    const wchar_t *val = tab == ShareTab::Direct ? L"direct" : L"tailscale";
+    const wchar_t *val = tab == ShareTab::Assist ? L"assist" : tab == ShareTab::Direct ? L"direct" : L"tailscale";
     RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", REG_SZ, val,
                     DWORD((wcslen(val) + 1) * sizeof(wchar_t)));
 }
@@ -166,7 +168,51 @@ bool isTailscaleUnexpectedError() {
            model.networkError != L"Tailscale is reconnecting...";
 }
 
+std::wstring assistText(tv::assist::Text id) { return tv::assist::text(model.language, id); }
+
+bool assistWaiting() {
+    const auto &s = model.assistState;
+    return s == "connecting" || s == "code" || s == "request" || s == "starting";
+}
+
+// Header segments: centered, or squeezed between the status pill and window buttons at large text sizes.
+RECT segmentDip() {
+    const int tabs = tv::assist::configured() ? 3 : 2;
+    int w = 88 * tabs + 2;
+    int x = (width - w) / 2;
+    if (tabs == 3 && x + w > width - 88) {
+        x = 94;
+        w = std::max(tabs * 40 + 2, width - 88 - x);
+    }
+    return {x, 11, x + w, 37};
+}
+
+struct AssistLayout {
+    int titleW = 0, titleH = 0, primaryW = 0, secondaryW = 0;
+    bool stacked = false;
+};
+
+static AssistLayout computeAssistLayout() {
+    AssistLayout out;
+    const float scaleF = float(dpi * textScale) / 9600.0f;
+    const auto measure = [&](int id, IDWriteTextFormat *fmt) {
+        return int(std::ceil(measureTextWidth(controls[id].text, fmt) / scaleF));
+    };
+    const bool code = model.assistState == "code";
+    out.titleW = measure(AssistTitle, code ? fmtCode.Get() : fmtHost.Get()) + 4;
+    out.titleH = code ? 38 : 21;
+    if (controls[AssistPrimary].visible)
+        out.primaryW = std::max(88, measure(AssistPrimary, fmtSemiBold.Get()) + (assistCopied ? 48 : 32));
+    if (controls[AssistSecondary].visible)
+        out.secondaryW = std::max(72, measure(AssistSecondary, fmtSemiBold.Get()) + 32);
+    const int gap = out.primaryW && out.secondaryW ? 8 : 0;
+    out.stacked = out.titleW + 12 + out.primaryW + gap + out.secondaryW > width - 72;
+    return out;
+}
+
 float desiredCardHeight() {
+    if (shareTab == ShareTab::Assist)
+        return computeAssistLayout().stacked ? 114.0f : 72.0f;
     if (shareTab == ShareTab::Tailscale) {
         if (!model.url.empty())
             return 120.0f;
@@ -222,7 +268,7 @@ void startCardAnimation() {
         layout();
     }
     float targetT = model.directEnabled ? 1.0f : 0.0f;
-    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
+    bool needAnim = std::fabs(tabAnim - float(shareTab)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
     if (window && needAnim) {
         if (animQpcFreq.QuadPart == 0)
             QueryPerformanceFrequency(&animQpcFreq);
@@ -266,16 +312,19 @@ void layout() {
     height = std::max(380, MulDiv(r.bottom, 9600, dpi * textScale));
     scrollY = std::clamp(scrollY, 0, maxContentScroll());
 
-    // Fixed header: Left status | Center segmented Tailscale/LAN tabs | Right minimize & close
-    constexpr int kSegW = 178, kSegH = 26;
+    // Fixed header: Left status | Center segmented tabs | Right minimize & close
+    constexpr int kSegH = 26;
     constexpr int statusX = 16;
-    int segX = (width - kSegW) / 2;
+    const RECT seg = segmentDip();
+    const int segX = seg.left;
+    const int tabStep = (seg.right - seg.left - 2) / (tv::assist::configured() ? 3 : 2);
     float stateTw = measureTextWidth(controls[StatusLabel].text, fmtSemiBold.Get()) / (float(dpi * textScale) / 9600.0f);
     int maxStateW = std::max(68, segX - statusX - 10);
     int statePillW = std::clamp(int(std::ceil(stateTw)) + 34, 68, std::min(compact() ? 104 : 124, maxStateW));
     put(StatusLabel, statusX, 12, statePillW, 25);
-    put(TabTailscale, segX + 2, 13, 86, kSegH - 4);
-    put(TabDirect, segX + 90, 13, 86, kSegH - 4);
+    put(TabTailscale, segX + 2, 13, tabStep - 2, kSegH - 4);
+    put(TabDirect, segX + 2 + tabStep, 13, tabStep - 2, kSegH - 4);
+    put(TabAssist, segX + 2 + 2 * tabStep, 13, tabStep - 2, kSegH - 4);
     put(WinMinBtn, width - 82, 8, 36, 32);
     put(WinCloseBtn, width - 44, 8, 36, 32);
 
@@ -327,6 +376,18 @@ void layout() {
     putScrollable(DirCopyBtn, 36, cardTop + 127 + dirErrShift, 116, 30);
     putScrollable(DirResetBtn, 160, cardTop + 127 + dirErrShift, 34, 30);
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirErrShift, 88, 88);
+
+    {
+        const AssistLayout a = computeAssistLayout();
+        const int buttonY = cardTop + (a.stacked ? 64 : 19);
+        const int gap = a.secondaryW ? 8 : 0;
+        const int secondaryX = a.stacked ? 36 : width - 36 - a.primaryW - (a.primaryW ? gap : 0) - a.secondaryW;
+        const int primaryX = a.stacked ? 36 + a.secondaryW + gap : width - 36 - a.primaryW;
+        const int titleY = cardTop + (a.stacked ? 10 + (38 - a.titleH) / 2 : (72 - a.titleH) / 2);
+        putScrollable(AssistTitle, 36, titleY, std::min(a.titleW, width - 72), a.titleH);
+        putScrollable(AssistSecondary, secondaryX, buttonY, a.secondaryW, 34);
+        putScrollable(AssistPrimary, primaryX, buttonY, a.primaryW, 34);
+    }
 
     layoutDevices();
 
@@ -391,6 +452,8 @@ struct RenderCache {
     size_t peerCount = 0;
     bool tsAiCopied = false;
     bool dirAiCopied = false;
+    std::string assistState;
+    bool assistCopied = false;
 };
 RenderCache renderCache{};
 } // namespace
@@ -410,6 +473,50 @@ void updateTooltipText(int target, const std::wstring &tipText) {
     SendMessageW(tooltipHwnd, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
 }
 
+// Returns true when text or buttons changed, since the card is laid out around them.
+static bool renderAssist() {
+    using enum tv::assist::Text;
+    const auto &s = model.assistState;
+    std::wstring title, primary, secondary;
+    if (s == "connecting") {
+        title = assistText(Connecting);
+        secondary = T(tv::i18n::Key::VddCancelBtn);
+    } else if (s == "code") {
+        title = model.assistCode;
+        if (title.size() == 6)
+            title.insert(3, L" ");
+        primary = assistCopied ? T(tv::i18n::Key::BtnCopied) : assistText(tv::assist::Text::Copy);
+        secondary = T(tv::i18n::Key::VddCancelBtn);
+    } else if (s == "request") {
+        title = assistText(Request);
+        primary = assistText(Allow);
+        secondary = assistText(Deny);
+    } else if (s == "starting") {
+        title = T(tv::i18n::Key::StatusStarting);
+        secondary = T(tv::i18n::Key::VddCancelBtn);
+    } else if (s == "active") {
+        title = assistText(Active);
+        secondary = assistText(End);
+    } else {
+        title = assistText(s == "offline" ? Offline : s == "failed" ? Failed : Title);
+        primary = assistText(GetCode);
+    }
+    const bool show = shareTab == ShareTab::Assist;
+    bool changed = false;
+    const auto update = [&](int id, const std::wstring &label) {
+        const bool visible = show && !label.empty();
+        changed |= controls[id].text != label || controls[id].visible != visible;
+        set(id, label);
+        showIfChanged(id, visible);
+        enableIfChanged(id, model.reachable);
+    };
+    update(AssistTitle, title);
+    update(AssistPrimary, primary);
+    update(AssistSecondary, secondary);
+    showIfChanged(TabAssist, tv::assist::configured());
+    return changed;
+}
+
 void render(bool forceLayout) {
     if (!window || !IsWindow(window))
         return;
@@ -426,6 +533,7 @@ void render(bool forceLayout) {
         set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
         set(TsGetTailscale, T(tv::i18n::Key::TailscaleGetTailscale));
         set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
+        set(TabAssist, assistText(tv::assist::Text::Tab));
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
@@ -563,6 +671,14 @@ void render(bool forceLayout) {
     enableIfChanged(DirResetBtn, showExpanded && model.reachable);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());
 
+    needLayout |= renderAssist();
+    if (model.assistState != c.assistState || assistCopied != c.assistCopied) {
+        c.assistState = model.assistState;
+        c.assistCopied = assistCopied;
+        invalidateControl(TabAssist);
+        needLayout = true;
+    }
+
     if (model.directEnabled != c.directEnabled) {
         c.directEnabled = model.directEnabled;
         invalidateControl(DirToggle);
@@ -661,7 +777,7 @@ void render(bool forceLayout) {
         invalidateControl(RemoteUnlock);
     }
 
-    const bool wantFastPoll = model.reachable && model.url.empty() && model.networkError.empty();
+    const bool wantFastPoll = (model.reachable && model.url.empty() && model.networkError.empty()) || assistWaiting();
     if (wantFastPoll != c.fastPoll) {
         c.fastPoll = wantFastPoll;
         SetTimer(window, 1, c.fastPoll ? 300 : 2000, nullptr);
@@ -677,7 +793,41 @@ void render(bool forceLayout) {
     }
 }
 
+void applyAssist(std::string state, std::wstring code) {
+    const bool changed = state != model.assistState;
+    const bool first = !hasFetched;
+    model.assistState = std::move(state);
+    model.assistCode = std::move(code);
+    if (!changed)
+        return;
+    assistChangedAt = GetTickCount64();
+    assistCopied = false;
+    KillTimer(window, 15);
+    // Whatever was pressed or focused belongs to the previous buttons.
+    if (pressedControl == AssistPrimary || pressedControl == AssistSecondary)
+        pressedControl = 0;
+    if (focused == AssistPrimary)
+        focused = AssistSecondary;
+    const bool asks = model.assistState == "request";
+    if (first || asks)
+        shareTab = ShareTab::Assist;
+    if (!asks)
+        return;
+    if (portWindow)
+        DestroyWindow(portWindow);
+    scrollY = 0;
+    if (IsIconic(window))
+        ShowWindow(window, SW_RESTORE);
+    // Windows may refuse the focus; the window still has to be on top and noticed.
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetForegroundWindow(window);
+    FLASHWINFO flash{sizeof flash, window, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+    FlashWindowEx(&flash);
+}
+
 void apply(Snapshot next) {
+    applyAssist(next.assistState, next.assistCode);
     if (directToggleInFlight || desiredDirectEnabled.has_value()) {
         next.directEnabled = desiredDirectEnabled.value_or(model.directEnabled);
     }

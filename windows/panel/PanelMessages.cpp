@@ -28,6 +28,11 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         KillTimer(w, 13);
         render();
     }
+    if (timer == 15) {
+        assistCopied = false;
+        KillTimer(w, 15);
+        render();
+    }
     if (timer == 11) {
         KillTimer(w, 11);
         copiedPeerDns.clear();
@@ -103,7 +108,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         currentCardH = doneH ? targetCardH : (currentCardH + dh * alphaH);
         toggleAnim = doneT ? targetT : (toggleAnim + dt * alphaT);
 
-        float tabTarget = shareTab == ShareTab::Direct ? 1.f : 0.f;
+        float tabTarget = float(shareTab);
         bool doneTab = std::fabs(tabTarget - tabAnim) < .01f;
         tabAnim = doneTab ? tabTarget : tabAnim + (tabTarget - tabAnim) * alphaT;
         if (scrollY > maxContentScroll())
@@ -337,6 +342,15 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             }
             refresh();
         }
+        return 0;
+    }
+    case assistDone: {
+        std::unique_ptr<tv::JsonDoc> reply((tv::JsonDoc *)b);
+        if (!window || !IsWindow(w))
+            return 0;
+        if (reply && *reply)
+            applyAssist(reply->root().str("state", "idle"), tv::i18n::toWide(reply->root().str("code")));
+        render();
         return 0;
     }
     case directDone: {

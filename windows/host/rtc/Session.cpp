@@ -333,11 +333,24 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
+        char publicIp[64]{};
+        uint16_t publicPort = 0;
+        const bool hasPublic = !rtc_.stunIp().empty() &&
+            tailrtc_gather_srflx(transport_, rtc_.stunIp().c_str(), rtc_.stunPort(), 1500,
+                                 publicIp, sizeof(publicIp), &publicPort) == 0;
         int rc = tailrtc_handle_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "Invalid SDP offer (code " + std::to_string(rc) + ")";
             return false;
+        }
+        if (hasPublic) {
+            answerBuf.resize(std::strlen(answerBuf.c_str()));
+            const auto at = answerBuf.find("a=end-of-candidates");
+            if (at != std::string::npos) {
+                answerBuf.insert(at, "a=candidate:99 1 udp 1694498815 " + std::string(publicIp) + " " +
+                                     std::to_string(publicPort) + " typ srflx raddr 0.0.0.0 rport 0\r\n");
+            }
         }
         remoteIceUfrag_ = extractSdpAttr(offer, "a=ice-ufrag:");
         remoteIcePwd_ = extractSdpAttr(offer, "a=ice-pwd:");

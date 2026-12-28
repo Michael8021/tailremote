@@ -1,0 +1,163 @@
+// End to end: real relay, real web client in Chromium, and an assist host.
+//   node assist.mjs --relay <bin> --host <TailRemote.exe | devhost> [--engine <bin> --video <h264>] [--relay-only]
+import { chromium } from 'playwright';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const { values: opt } = parseArgs({
+  options: {
+    relay: { type: 'string' }, host: { type: 'string' }, engine: { type: 'string' }, video: { type: 'string' },
+    'relay-only': { type: 'boolean', default: false }, port: { type: 'string', default: '18790' },
+    channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false },
+  },
+});
+const windows = process.platform === 'win32';
+// --zh: the host was built to show Chinese.
+const label = opt.zh ? { get: '获取连接码', copy: '复制', cancel: '取消', allow: '允许', end: '结束' }
+  : { get: 'Get code', copy: 'Copy', cancel: 'Cancel', allow: 'Allow', end: 'End' };
+const repo = fileURLToPath(new URL('../..', import.meta.url));
+const here = fileURLToPath(new URL('.', import.meta.url));
+const origin = `http://127.0.0.1:${opt.port}`;
+// The Windows host always asks port 3478; other hosts leave it free for a local relay.
+const turnPort = windows ? 3478 : Number(opt.port) - 5000;
+const lan = Object.values(networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address))?.address ?? '127.0.0.1';
+const temp = mkdtempSync(join(tmpdir(), 'assist-'));
+const password = 'correct horse battery';
+const children = [];
+
+function start(command, args, env = {}) {
+  const child = spawn(command, args, { env: { ...process.env, ...env } });
+  child.log = '';
+  for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { child.log += d; });
+  child.exited = new Promise((resolve) => child.on('exit', resolve));
+  children.push(child);
+  return child;
+}
+async function until(check, what, ms = 25000) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+    const value = await check();
+    if (value) return value;
+  }
+  throw new Error(`timed out: ${what}`);
+}
+function assert(ok, what) { if (!ok) throw new Error(what); }
+const ui = (...args) => execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'panel.ps1'), ...args], { encoding: 'utf8' });
+const shot = (name) => opt.shots && ui('shot', resolve(opt.shots, `${opt.zh ? 'zh' : 'en'}-${opt['relay-only'] ? 'relay' : 'direct'}-${name}.png`));
+
+let relay, host, browser, page;
+try {
+  const hash = spawnSync(opt.relay, ['-hash-password'], { input: password + '\n', encoding: 'utf8' }).stdout;
+  writeFileSync(join(temp, 'hash'), hash);
+  relay = start(opt.relay, [
+    '-listen', `127.0.0.1:${opt.port}`, '-origin', origin, '-public-ip', lan, '-turn-port', String(turnPort),
+    '-web', join(repo, 'web'), '-portal', join(repo, 'assist/portal'), '-password-file', join(temp, 'hash'), '-allow-private-peers',
+    '-relay-min', String(turnPort + 100), '-relay-max', String(turnPort + 140), ...(opt['relay-only'] ? ['-relay-only'] : []),
+  ]);
+  await until(() => relay.log.includes('assist relay'), 'relay start');
+
+  let code, allow;
+  if (windows) {
+    // The ordinary app, started the way a person starts it.
+    host = start(opt.host, [], { TAILREMOTE_ASSIST_SERVER: origin });
+    ui('press', 'TabTailscale');
+    shot('0-tailscale');
+    ui('press', 'TabAssist');
+    ui('wait', 'AssistPrimary', label.get);
+    shot('1-idle');
+    ui('press', 'AssistPrimary', label.get);
+    ui('wait', 'AssistPrimary', label.copy);
+    shot('2-code');
+    code = ui('code', label.copy).match(/CODE (\d{6})/)[1];
+    ui('press', 'TabTailscale'); // The request must bring its own tab back.
+    allow = () => ui('press', 'AssistPrimary', label.allow);
+  } else {
+    host = start(opt.host, ['-relay', `${origin.replace('http', 'ws')}/assist/agent`, '-engine', opt.engine, '-stun-ip', lan,
+      '-stun-port', String(turnPort), '-host-ip', lan, '-video', opt.video, '-ask']);
+    code = (await until(() => host.log.match(/CODE (\d{6})/), 'code'))[1];
+    allow = async () => {
+      await until(() => host.log.includes('press Enter'), 'request');
+      host.stdin.write('\n');
+    };
+  }
+
+  browser = await chromium.launch({ channel: opt.channel, args: ['--autoplay-policy=no-user-gesture-required'] });
+  page = await browser.newPage({ viewport: { width: 1000, height: 640 } });
+  const problems = [];
+  page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
+  page.on('pageerror', (e) => problems.push(String(e)));
+  await page.addInitScript(() => {
+    const Native = window.RTCPeerConnection;
+    window.__pcs = [];
+    window.RTCPeerConnection = class extends Native { constructor(...a) { super(...a); window.__pcs.push(this); } };
+  });
+  await page.goto(origin + '/');
+  await page.fill('#login:not([hidden]) #password', password);
+  await page.click('#login button');
+  await page.waitForSelector('#connect:not([hidden])');
+  await page.type('#code', code);
+  await page.click('#connect button');
+  await page.waitForSelector('#waiting:not([hidden])');
+  assert(await page.evaluate(() => fetch('/api/status').then((r) => r.status)) === 409, 'reachable before approval');
+  problems.length = 0; // The refusal just provoked is logged by the browser.
+
+  if (windows) {
+    ui('wait', 'AssistPrimary', label.allow);
+    shot('3-request');
+  }
+  const asked = Date.now();
+  await allow();
+  await page.waitForURL(origin + '/');
+  await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth > 0, null, { timeout: 30000 });
+  const firstFrameMs = Date.now() - asked;
+  if (windows) shot('4-active');
+  await page.mouse.move(400, 300);
+  await page.mouse.click(420, 320);
+  await page.waitForTimeout(5000);
+  const stats = await page.evaluate(async () => {
+    const all = [...(await window.__pcs.at(-1).getStats()).values()];
+    const pair = all.find((s) => s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated);
+    const video = all.find((s) => s.type === 'inbound-rtp' && s.kind === 'video');
+    const type = (id) => all.find((s) => s.id === id)?.candidateType;
+    const input = all.find((s) => s.type === 'data-channel' && s.label === 'input');
+    return { local: type(pair?.localCandidateId), remote: type(pair?.remoteCandidateId), decoded: video?.framesDecoded,
+      width: video?.frameWidth, height: video?.frameHeight, codec: all.find((s) => s.id === video?.codecId)?.mimeType, inputSent: input?.messagesSent };
+  });
+  const answer = await page.evaluate(() => window.__pcs.at(-1).remoteDescription.sdp);
+  console.log(JSON.stringify({ firstFrameMs, ...stats }));
+  assert(stats.decoded > 0, 'no video decoded');
+  assert(stats.inputSent > 0, 'no input sent');
+  assert(answer.includes('typ srflx'), 'host did not offer its public address');
+  if (opt['relay-only']) assert(stats.local === 'relay', 'media bypassed TURN');
+  if (opt.shots) {
+    mkdirSync(opt.shots, { recursive: true });
+    await page.screenshot({ path: join(opt.shots, 'desktop.png') });
+  }
+  assert(problems.length === 0, 'page errors: ' + problems.join(' | '));
+
+  // The person ends it: the viewer must fall back to the portal and lose access.
+  if (windows) ui('press', 'AssistSecondary', label.end);
+  else host.kill();
+  if (!windows) await page.evaluate(() => fetch('/assist/end', { method: 'POST', body: '{}' }));
+  await page.waitForURL(origin + '/assist/', { timeout: 10000 });
+  assert(await page.evaluate(() => fetch('/api/status').then((r) => r.status)) === 409, 'still reachable after the end');
+  if (windows) {
+    ui('press', 'AssistPrimary', label.get); // Ready for the next session.
+    ui('press', 'AssistSecondary', label.cancel);
+    assert(host.exitCode === null, 'the app went away with the session');
+  }
+  console.log('PASS');
+} catch (error) {
+  console.error('FAIL', error.message);
+  if (windows) try { console.error('panel', ui('names')), shot('failure'); } catch {}
+  console.error('host', host?.log.slice(-3000), '\nrelay', relay?.log.slice(-1500), '\nurl', page?.url());
+  if (opt.shots && page) { mkdirSync(opt.shots, { recursive: true }); await page.screenshot({ path: join(opt.shots, 'failure.png') }).catch(() => {}); }
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  if (windows) try { ui('close'); } catch {}
+  for (const child of children) child.kill();
+}

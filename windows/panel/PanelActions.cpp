@@ -175,7 +175,8 @@ LRESULT CALLBACK hoverProc(HWND w, UINT msg, WPARAM a, LPARAM b, UINT_PTR subcla
 }
 
 void refresh() {
-    if (busy || IsIconic(window))
+    // While someone waits for a code or an answer, the host needs to hear from the panel.
+    if (busy || (IsIconic(window) && !assistWaiting()))
         return;
     busy = true;
     auto change = pending;
@@ -227,6 +228,8 @@ void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs
                         tsAiCopied = true;
                     if (timerId == 13)
                         dirAiCopied = true;
+                    if (timerId == 15)
+                        assistCopied = true;
                     if (timerId) {
                         SetTimer(window, timerId, durationMs, nullptr);
                         render();
@@ -325,6 +328,15 @@ void toggleDirectOptimistic(bool next) {
         DestroyWindow(portWindow);
     render();
     pumpDirectToggleQueue();
+}
+
+static void sendAssist(const char *action) {
+    HWND owner = window;
+    std::thread([owner, action] {
+        auto reply = std::make_unique<tv::JsonDoc>(postAssist(action));
+        if (PostMessageW(owner, assistDone, 0, (LPARAM)reply.get()))
+            reply.release();
+    }).detach();
 }
 
 void sendDirectAction(std::string payload) {
@@ -555,9 +567,26 @@ void activate(int id) {
         }
         return;
     }
+    case AssistPrimary: {
+        if (model.assistState == "code") {
+            copyTextToClipboard(model.assistCode, 15);
+        } else if (model.assistState == "request") {
+            // A click meant for the button that was here a moment ago must not let anyone in.
+            if (GetTickCount64() - assistChangedAt > 700)
+                sendAssist("allow");
+        } else {
+            sendAssist("start");
+        }
+        return;
+    }
+    case AssistSecondary: {
+        sendAssist(model.assistState == "request" ? "deny" : "stop");
+        return;
+    }
     case TabTailscale:
-    case TabDirect: {
-        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
+    case TabDirect:
+    case TabAssist: {
+        ShareTab next = id == TabAssist ? ShareTab::Assist : id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
         if (shareTab != next) {
             shareTab = next;
             saveShareTab(shareTab);

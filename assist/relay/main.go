@@ -1,0 +1,531 @@
+// Command relay pairs a TailRemote assist host with a signed-in viewer, tunnels the
+// host's API, and runs the STUN/TURN server both sides use to reach each other.
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/signal"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	cookieName     = "tr_assist"
+	viewerLifetime = 12 * time.Hour
+	hostAuthority  = "assist-host"
+)
+
+// Everything the web client needs while assisting. Updates, settings, wake-up and
+// other device management stay out of reach.
+var allowedAPI = []string{
+	"/api/status", "/api/offer", "/api/control-state", "/api/clipboard", "/api/drop-target",
+	"/api/files/", "/api/sessions/",
+}
+
+type viewer struct {
+	until  time.Time
+	agent  *agent
+	reason string
+}
+
+type config struct {
+	origin       string
+	publicIP     string
+	turnHost     string
+	turnPort     int
+	webDir       string
+	portalDir    string
+	passwordHash []byte
+	relayOnly    bool
+}
+
+type server struct {
+	cfg        config
+	host       string
+	hub        *hub
+	viewers    map[string]*viewer // By SHA-256 of the cookie. Guarded by hub.mu.
+	loginLimit *limiter
+	loginAll   *limiter
+	codeLimit  *limiter
+	agentLimit *limiter
+	proxy      *httputil.ReverseProxy
+}
+
+func newServer(cfg config) (*server, error) {
+	u, err := url.Parse(cfg.origin)
+	if err != nil || u.Host == "" || u.Path != "" {
+		return nil, fmt.Errorf("invalid origin %q", cfg.origin)
+	}
+	s := &server{
+		cfg: cfg, host: u.Host, hub: newHub(), viewers: map[string]*viewer{},
+		loginLimit: newLimiter(5, time.Minute),
+		loginAll:   newLimiter(30, time.Minute),
+		codeLimit:  newLimiter(10, time.Minute),
+		agentLimit: newLimiter(20, time.Minute),
+	}
+	s.proxy = &httputil.ReverseProxy{
+		Rewrite: func(p *httputil.ProxyRequest) {
+			a := p.In.Context().Value(agentKey{}).(proxyTarget)
+			p.Out.URL.Scheme, p.Out.URL.Host = "http", hostAuthority
+			p.Out.Host = hostAuthority
+			p.Out.Header.Del("X-Real-Ip")
+			p.Out.Header.Del("Referer")
+			p.Out.Header.Set("Cookie", "tr_direct="+a.token)
+			if p.Out.Method != http.MethodGet && p.Out.Method != http.MethodHead {
+				p.Out.Header.Set("Origin", "http://"+hostAuthority)
+			} else {
+				p.Out.Header.Del("Origin")
+			}
+		},
+		Transport:     agentTransport{},
+		FlushInterval: -1,
+		ErrorLog:      log.New(io.Discard, "", 0),
+		ModifyResponse: func(r *http.Response) error {
+			// The host is someone else's computer: nothing it returns may run as this site.
+			for _, h := range []string{"Set-Cookie", "Location", "Refresh", "Clear-Site-Data", "Service-Worker-Allowed", "Link"} {
+				r.Header.Del(h)
+			}
+			r.Header.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+			r.Header.Set("X-Content-Type-Options", "nosniff")
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Session closed"})
+		},
+	}
+	return s, nil
+}
+
+type agentKey struct{}
+type proxyTarget struct {
+	token     string
+	transport *http.Transport
+}
+type agentTransport struct{}
+
+func (agentTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return r.Context().Value(agentKey{}).(proxyTarget).transport.RoundTrip(r)
+}
+
+// clientIP trusts X-Real-IP only from the local reverse proxy.
+func (s *server) clientIP(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if real := net.ParseIP(r.Header.Get("X-Real-IP")); real != nil {
+			return real.String()
+		}
+	}
+	return host
+}
+
+func hashKey(v string) string {
+	sum := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *server) viewerLocked(r *http.Request) *viewer {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return nil
+	}
+	v := s.viewers[hashKey(c.Value)]
+	if v == nil || s.hub.now().After(v.until) {
+		return nil
+	}
+	return v
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, map[string]string{"error": code})
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	if strings.HasPrefix(s.cfg.origin, "https://") {
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+	}
+	if r.Host != s.host {
+		http.Error(w, "unknown host", http.StatusMisdirectedRequest)
+		return
+	}
+	if r.URL.Path == "/assist/agent" {
+		s.serveAgent(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("Origin") != s.cfg.origin {
+		fail(w, http.StatusForbidden, "origin")
+		return
+	}
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/api/"):
+		s.serveAPI(w, r)
+	case strings.HasPrefix(r.URL.Path, "/assist/"):
+		s.servePortal(w, r)
+	default:
+		s.serveWeb(w, r)
+	}
+}
+
+func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
+	clean := path.Clean(r.URL.Path) == strings.TrimSuffix(r.URL.Path, "/") && r.URL.RawPath == ""
+	allowed := false
+	for _, p := range allowedAPI {
+		if r.URL.Path == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(r.URL.Path, p)) {
+			allowed = true
+		}
+	}
+	// Existing displays can change mode; creating virtual ones needs a driver install.
+	if strings.HasPrefix(r.URL.Path, "/api/displays/") && r.Method != http.MethodDelete {
+		allowed = true
+	}
+	s.hub.mu.Lock()
+	v := s.viewerLocked(r)
+	var target proxyTarget
+	active := v != nil && v.agent != nil && v.agent.state == stateActive
+	if active {
+		target = proxyTarget{v.agent.token, v.agent.transport}
+	}
+	s.hub.mu.Unlock()
+	switch {
+	case v == nil:
+		fail(w, http.StatusUnauthorized, "Authentication required.")
+	case !active:
+		fail(w, http.StatusConflict, "Session closed")
+	case !allowed || !clean:
+		fail(w, http.StatusForbidden, "Not available during remote assistance.")
+	default:
+		s.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), agentKey{}, target)))
+	}
+}
+
+func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/assist/")
+	if r.Method == http.MethodGet {
+		switch name {
+		case "state":
+			s.serveState(w, r)
+		case "", "portal.js", "portal.css", "viewer.js":
+			if name == "" {
+				name = "index.html"
+			}
+			w.Header().Set("Content-Security-Policy",
+				"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+			w.Header().Set("Cache-Control", "no-cache")
+			serveFile(w, r, filepath.Join(s.cfg.portalDir, name))
+		default:
+			http.NotFound(w, r)
+		}
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct{ Password, Code string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
+		fail(w, http.StatusBadRequest, "request")
+		return
+	}
+	switch name {
+	case "login":
+		s.login(w, r, body.Password)
+	case "connect":
+		s.connect(w, r, body.Code)
+	case "end":
+		s.hub.mu.Lock()
+		if v := s.viewerLocked(r); v != nil {
+			if a := v.agent; a != nil {
+				if a.state == stateRequested {
+					s.hub.detachViewerLocked(a, "")
+					s.hub.sendCodeLocked(a)
+				} else {
+					s.hub.endLocked(a, "")
+				}
+			}
+		}
+		s.hub.mu.Unlock()
+		writeJSON(w, http.StatusOK, struct{}{})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
+	s.hub.mu.Lock()
+	out := map[string]string{"state": "login"}
+	if v := s.viewerLocked(r); v != nil {
+		out["state"] = "ready"
+		if v.reason != "" {
+			out["reason"] = v.reason
+		}
+		if a := v.agent; a != nil {
+			out["name"], out["state"] = a.name, "requested"
+			if a.state == stateActive {
+				out["state"] = "active"
+			}
+		}
+	}
+	s.hub.mu.Unlock()
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) login(w http.ResponseWriter, r *http.Request, password string) {
+	if !s.loginLimit.allow(s.clientIP(r)) || !s.loginAll.allow("") {
+		fail(w, http.StatusTooManyRequests, "limited")
+		return
+	}
+	if bcrypt.CompareHashAndPassword(s.cfg.passwordHash, []byte(password)) != nil {
+		fail(w, http.StatusUnauthorized, "password")
+		return
+	}
+	token := randomToken()
+	s.hub.mu.Lock()
+	s.viewers[hashKey(token)] = &viewer{until: s.hub.now().Add(viewerLifetime)}
+	s.hub.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Secure: strings.HasPrefix(s.cfg.origin, "https://"), MaxAge: int(viewerLifetime.Seconds()),
+	})
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *server) connect(w http.ResponseWriter, r *http.Request, code string) {
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	v := s.viewerLocked(r)
+	if v == nil {
+		fail(w, http.StatusUnauthorized, "login")
+		return
+	}
+	if !s.codeLimit.allow(s.clientIP(r)) {
+		fail(w, http.StatusTooManyRequests, "limited")
+		return
+	}
+	a := s.hub.codes[code]
+	if a == nil || a.state != stateWaiting || a.link == nil || s.hub.now().After(a.codeUntil) {
+		fail(w, http.StatusNotFound, "code")
+		return
+	}
+	if v.agent != nil {
+		s.hub.endLocked(v.agent, "")
+	}
+	delete(s.hub.codes, code)
+	a.state, a.since, a.viewer = stateRequested, s.hub.now(), v
+	v.agent, v.reason = a, ""
+	a.link.sendJSON(message{Type: "request"})
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	p := path.Clean(r.URL.Path)
+	if p != "/" && p != "/index.html" && !strings.HasPrefix(p, "/display/") {
+		w.Header().Set("Cache-Control", "no-cache")
+		serveFile(w, r, filepath.Join(s.cfg.webDir, filepath.FromSlash(p)))
+		return
+	}
+	s.hub.mu.Lock()
+	var ice []map[string]any
+	if v := s.viewerLocked(r); v != nil && v.agent != nil && v.agent.state == stateActive {
+		addr := net.JoinHostPort(s.cfg.turnHost, fmt.Sprint(s.cfg.turnPort))
+		ice = []map[string]any{
+			{"urls": []string{"stun:" + addr}},
+			{
+				"urls":     []string{"turn:" + addr + "?transport=udp", "turn:" + addr + "?transport=tcp"},
+				"username": v.agent.turnUser, "credential": v.agent.turnPass,
+			},
+		}
+	}
+	s.hub.mu.Unlock()
+	if ice == nil {
+		http.Redirect(w, r, "/assist/", http.StatusSeeOther)
+		return
+	}
+	page, err := os.ReadFile(filepath.Join(s.cfg.webDir, "index.html"))
+	head := strings.Index(string(page), "<script")
+	if err != nil || head < 0 {
+		http.Error(w, "web client missing", http.StatusInternalServerError)
+		return
+	}
+	// json.Marshal escapes <, > and &, so the value cannot leave the script element.
+	settings, _ := json.Marshal(map[string]any{"iceServers": ice, "relayOnly": s.cfg.relayOnly})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprintf(w, "%s<script>window.__trAssist=%s</script><script src=\"/assist/viewer.js\"></script>%s", page[:head], settings, page[head:])
+}
+
+func serveFile(w http.ResponseWriter, r *http.Request, name string) {
+	if st, err := os.Stat(name); err != nil || !st.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeFile(w, r, name)
+}
+
+func (s *server) sweepLoop(ctx context.Context) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.hub.sweep()
+			s.hub.mu.Lock()
+			for k, v := range s.viewers {
+				if s.hub.now().After(v.until) {
+					if v.agent != nil {
+						s.hub.endLocked(v.agent, "")
+					}
+					delete(s.viewers, k)
+				}
+			}
+			s.hub.mu.Unlock()
+		}
+	}
+}
+
+// limiter allows n events per key in each window.
+type limiter struct {
+	mu     sync.Mutex
+	n      int
+	window time.Duration
+	start  time.Time
+	seen   map[string]int
+}
+
+func newLimiter(n int, window time.Duration) *limiter {
+	return &limiter{n: n, window: window, seen: map[string]int{}}
+}
+
+func (l *limiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now := time.Now(); now.Sub(l.start) > l.window {
+		l.start, l.seen = now, map[string]int{}
+	}
+	l.seen[key]++
+	return l.seen[key] <= l.n
+}
+
+func randomToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func randomDigits(n int) string {
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+	v, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("%0*d", n, v)
+}
+
+func main() {
+	listen := flag.String("listen", "127.0.0.1:8790", "HTTP address behind the TLS proxy")
+	var cfg config
+	flag.StringVar(&cfg.origin, "origin", "", "public origin, e.g. https://assist.example.com (required)")
+	flag.StringVar(&cfg.publicIP, "public-ip", "", "public IPv4 address for TURN")
+	flag.StringVar(&cfg.turnHost, "turn-host", "", "host name viewers use for STUN/TURN (default: public IP)")
+	flag.IntVar(&cfg.turnPort, "turn-port", 3478, "STUN/TURN port, UDP and TCP")
+	flag.StringVar(&cfg.webDir, "web", "web", "TailRemote web client")
+	flag.StringVar(&cfg.portalDir, "portal", "portal", "assist pages")
+	flag.BoolVar(&cfg.relayOnly, "relay-only", false, "force media through TURN (testing)")
+	minPort := flag.Uint("relay-min", 49160, "first TURN relay port")
+	maxPort := flag.Uint("relay-max", 49200, "last TURN relay port")
+	turnListen := flag.String("turn-listen", "0.0.0.0", "TURN bind address")
+	privatePeers := flag.Bool("allow-private-peers", false, "let TURN reach private addresses (testing)")
+	hashFile := flag.String("password-file", "", "file holding the bcrypt hash of the viewer password")
+	makeHash := flag.Bool("hash-password", false, "read a password from stdin and print its hash")
+	flag.Parse()
+
+	if *makeHash {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		if len(line) < 12 {
+			log.Fatal("use at least 12 characters")
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(line), 12)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(string(hash))
+		return
+	}
+	if cfg.origin == "" {
+		log.Fatal("-origin is required")
+	}
+	hash, err := os.ReadFile(*hashFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg.passwordHash = []byte(strings.TrimSpace(string(hash)))
+	if _, err := bcrypt.Cost(cfg.passwordHash); err != nil {
+		log.Fatal("password file: ", err)
+	}
+	if cfg.turnHost == "" {
+		cfg.turnHost = cfg.publicIP
+	}
+	s, err := newServer(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	turnServer, err := startTURN(turnConfig{
+		listenIP: *turnListen, publicIP: cfg.publicIP, port: cfg.turnPort,
+		minPort: uint16(*minPort), maxPort: uint16(*maxPort), allowPrivate: *privatePeers,
+	}, s.hub.turnPassword)
+	if err != nil {
+		log.Fatal("TURN: ", err)
+	}
+	defer turnServer.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go s.sweepLoop(ctx)
+	srv := &http.Server{Addr: *listen, Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	log.Printf("assist relay for %s on %s", cfg.origin, *listen)
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}

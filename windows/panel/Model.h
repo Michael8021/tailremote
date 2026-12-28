@@ -1,4 +1,5 @@
 #pragma once
+#include "Assist.h"
 #include "HttpClient.h"
 #include "I18n.h"
 #include "SettingsStore.h"
@@ -43,6 +44,8 @@ struct Snapshot {
     std::string updateCurrent, updateAvailable, updateNotes;
     double updateProgress = 0.0;
     std::vector<std::string> controllingPeerIds;
+    std::string assistState = "idle";
+    std::wstring assistCode;
 };
 inline uint16_t apiPort() {
     static const uint16_t cached = []() -> uint16_t {
@@ -168,6 +171,12 @@ inline Snapshot fetch(std::optional<bool> setting) {
         s.updateNotes = u.str("notes");
         s.updateProgress = u.num("progress", 0.0);
     }
+    if (tv::assist::configured()) {
+        if (auto assist = request(conn, L"/api/assist")) {
+            s.assistState = assist.root().str("state", "idle");
+            s.assistCode = wide(assist.root().str("code"));
+        }
+    }
     s.reachable = true;
     return s;
 }
@@ -182,6 +191,13 @@ inline std::optional<std::wstring> updateDirect(const std::string &payload) {
     if (!request(conn, L"/api/direct", payload, &err))
         return wide(err.empty() ? "host request failed" : err);
     return std::nullopt;
+}
+inline tv::JsonDoc postAssist(const char *action) {
+    auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 2000, 4000);
+    if (!conn) return {};
+    auto body = tv::MutJsonDoc::object();
+    body.root().set("action", action);
+    return request(conn, L"/api/assist", body.dump());
 }
 inline std::optional<tv::JsonDoc> fetchHostUpdateState() {
     auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 1500, 1500, 1500, 3000);

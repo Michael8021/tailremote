@@ -36,7 +36,8 @@ extern float currentCardH, targetCardH;
 extern float toggleAnim;
 extern bool userResized;
 extern LARGE_INTEGER animLastQpc, animQpcFreq;
-extern bool tsCopied, directCopied, tsAiCopied, dirAiCopied;
+extern bool tsCopied, directCopied, tsAiCopied, dirAiCopied, assistCopied;
+extern ULONGLONG assistChangedAt;
 extern bool hasFetched;
 extern std::optional<bool> pending;
 extern bool discovering, stalePeers;
@@ -72,7 +73,8 @@ inline bool &updateCheckBusy = dialogs.updateCheckBusy, &updateApplyBusy = dialo
 inline bool &vddBusy = dialogs.vddBusy, &portApplying = dialogs.portApplying;
 inline auto &fmtRegular = theme.fmtRegular, &fmtMedium = theme.fmtMedium, &fmtSemiBold = theme.fmtSemiBold,
             &fmtSmall = theme.fmtSmall, &fmtHost = theme.fmtHost, &fmtPeer = theme.fmtPeer,
-            &fmtMono = theme.fmtMono, &fmtTabMedium = theme.fmtTabMedium, &fmtTabSemiBold = theme.fmtTabSemiBold;
+            &fmtMono = theme.fmtMono, &fmtTabMedium = theme.fmtTabMedium, &fmtTabSemiBold = theme.fmtTabSemiBold,
+            &fmtCode = theme.fmtCode;
 inline auto &cardShadowBmp = theme.cardShadowBmp, &btnGlowBmp = theme.btnGlowBmp,
             &greenGlowBmp = theme.greenGlowBmp, &compactGlowBmp = theme.compactGlowBmp;
 inline auto &highContrast = theme.highContrast, &darkMode = theme.darkMode;
@@ -97,6 +99,10 @@ void saveShareTab(ShareTab tab);
 bool isTailscaleHttpsRequired();
 bool isTailscaleUnexpectedError();
 float desiredCardHeight();
+RECT segmentDip();
+std::wstring assistText(tv::assist::Text id);
+bool assistWaiting();
+void applyAssist(std::string state, std::wstring code);
 void fitWindowHeight();
 void layoutDevices();
 void startCardAnimation();

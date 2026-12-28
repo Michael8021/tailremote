@@ -1,0 +1,89 @@
+/* Test peer: answers one SDP offer with the real TailRTC engine and streams a looped H.264 file.
+ * usage: enginehost <stun-ip> <stun-port> <host-ip> <file.h264> <fps>; offer on stdin until EOF. */
+#include "tailrtc.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile int gone;
+static volatile int want_key;
+static void on_dc(void *u, const uint8_t *d, size_t n) {
+    (void)u;
+    fprintf(stderr, "input %zu bytes %.*s\n", n, (int)(n < 60 ? n : 60), d[0] >= 32 ? (const char *)d : "(binary)");
+}
+static void on_up(void *u) { (void)u; fprintf(stderr, "connected\n"); }
+static void on_down(void *u) { (void)u; gone = 1; }
+static void on_key(void *u) { (void)u; want_key = 1; }
+static uint64_t now_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+int main(int argc, char **argv) {
+    if (argc != 6) return 2;
+    static char offer[65536], answer[32768];
+    size_t n = fread(offer, 1, sizeof(offer) - 1, stdin);
+    offer[n] = 0;
+    tailrtc_config_t cfg = {0};
+    cfg.on_datachannel_message = on_dc;
+    cfg.on_connected = on_up;
+    cfg.on_disconnected = on_down;
+    cfg.on_request_keyframe = on_key;
+    cfg.max_bitrate_bps = 20000000;
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    if (!rtc) return 3;
+    char ip[64];
+    uint16_t port = 0;
+    int have = tailrtc_gather_srflx(rtc, argv[1], (uint16_t)atoi(argv[2]), 1500, ip, sizeof(ip), &port) == 0;
+    fprintf(stderr, "srflx %s:%u local %u\n", have ? ip : "none", port, tailrtc_local_port(rtc));
+    const char *ips[1] = {argv[3]};
+    if (tailrtc_handle_offer(rtc, offer, ips, 1, answer, sizeof(answer)) != 0) return 4;
+    char *eoc = strstr(answer, "a=end-of-candidates");
+    if (have && eoc) {
+        printf("%.*sa=candidate:99 1 udp 1694498815 %s %u typ srflx raddr 0.0.0.0 rport 0\r\n%s",
+               (int)(eoc - answer), answer, ip, port, eoc);
+    } else printf("%s", answer);
+    fflush(stdout);
+    fclose(stdout);
+
+    FILE *f = fopen(argv[4], "rb");
+    if (!f) return 5;
+    fseek(f, 0, SEEK_END);
+    size_t len = (size_t)ftell(f);
+    rewind(f);
+    uint8_t *data = malloc(len + 4);
+    if (fread(data, 1, len, f) != len) return 5;
+    /* The file is encoded with access unit delimiters: NAL type 9 starts every frame. */
+    size_t *au = malloc(sizeof(size_t) * 10000), count = 0;
+    for (size_t i = 0; i + 4 < len && count < 9999; i++)
+        if (!data[i] && !data[i + 1] && !data[i + 2] && data[i + 3] == 1 && (data[i + 4] & 31) == 9) au[count++] = i;
+    au[count] = len;
+    int fps = atoi(argv[5]);
+    uint64_t t0 = now_us(), started = t0;
+    size_t i = 0, sent = 0;
+    while (!gone) {
+        tailrtc_stats_t st;
+        tailrtc_get_stats(rtc, &st);
+        if (!st.connected && now_us() - started > 20000000u) break;
+        if (st.connected) {
+            if (want_key) { want_key = 0; i = 0; }
+            tailrtc_video_frame_t fr = {0};
+            fr.codec = TAILRTC_CODEC_H264;
+            fr.data = data + au[i];
+            fr.len = au[i + 1] - au[i];
+            fr.is_keyframe = i == 0;
+            fr.rtp_timestamp_90khz = (uint32_t)((now_us() - started) * 9 / 100);
+            tailrtc_send_video_frame_ex(rtc, &fr);
+            i = (i + 1) % count;
+            if (++sent % (size_t)(fps * 5) == 0)
+                fprintf(stderr, "frames %zu rtt %.1f ms bwe %u kbps\n", sent, st.rtt_ms, st.available_outgoing_bitrate_bps / 1000);
+        }
+        t0 += 1000000u / (unsigned)fps;
+        uint64_t now = now_us();
+        if (t0 > now) usleep((useconds_t)(t0 - now)); else t0 = now;
+    }
+    tailrtc_destroy(rtc);
+    return 0;
+}

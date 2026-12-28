@@ -21,6 +21,7 @@ $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
 & cmake -S "$root/windows" -B $build -A $platform `
     "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests" `
     "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests" `
+    "-DTAILREMOTE_ASSIST_SERVER=$env:TAILREMOTE_ASSIST_SERVER" `
     "-DTAILREMOTE_VERSION=$Version" | Out-Host
 if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
 & cmake --build $build --config Release --parallel | Out-Host

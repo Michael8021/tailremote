@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include "Host.h"
 #include "HostInternal.h"
+#include "Assist.h"
 #include "mdns/DirectMdns.h"
 #include "DisplayModes.h"
 #include "Firewall.h"
@@ -78,14 +79,15 @@ using namespace host_detail;
 bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const char* testOutput,
            const HostTestOptions* options, std::string* errOut) {
     if (!test) options = nullptr;
+    const AssistOptions* assist = options ? options->assist : nullptr;
     auto web = options && !options->webDirOverride.empty() ? options->webDirOverride : fs::join(executableDirectory(), L"Web");
-    if (!fs::exists(fs::join(web, L"index.html"))) {
+    if (!assist && !fs::exists(fs::join(web, L"index.html"))) {
         if (errOut) *errOut = "Missing Web assets";
         return false;
     }
     HostState state(options ? options->transferDirectory : std::wstring{});
     state.test = test;
-    state.physicalModes = !test || testOutput;
+    state.physicalModes = !test || testOutput || assist;
     state.port = options ? options->port : (test ? 17582 : 17581);
     state.localHost = "127.0.0.1:" + std::to_string(state.port);
     state.localKey = settings::generateLocalKey();
@@ -112,7 +114,12 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         state.directCfg.token = generateDirectToken();
         if (!state.directCfg.token.empty()) saveDirectConfig(state.directCfg);
     }
-    state.restorePending = state.physicalModes;
+    if (assist) {
+        state.directCfg = DirectConfig{true, 0, assist->token};
+        state.rtc.setStunServer(assist->stunIp, assist->stunPort);
+    }
+    // Display modes changed through the regular host are not an assist session's to restore.
+    state.restorePending = state.physicalModes && !assist;
 
     http::Server server;
     if (!server.wsaOk()) {
@@ -374,7 +381,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         registerDirectAuth(*srv, state);
         registerCommonRoutes(*srv, true, state);
 
-        if (!srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
+        const int assistPort = assist ? srv->bind_to_any_port("127.0.0.1") : 0;
+        if (assist ? assistPort <= 0 : !srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
             std::string err = "Could not bind Direct Network port " + std::to_string(next.port);
             if (applyErr) *applyErr = err;
             std::lock_guard lock(mutex);
@@ -400,7 +408,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             authFailures.clear();
         }
         directServer = std::move(srv);
-        boundDirectPort = next.port;
+        boundDirectPort = assist ? static_cast<uint16_t>(assistPort) : next.port;
         directBindPending.store(false, std::memory_order_release);
         directThread = std::move(nextThread);
         syncMdnsLocked();
@@ -432,6 +440,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         outDoc.root().set("ok", true);
         reply(res, outDoc);
     });
+    std::optional<assist::Controller> assistance;
+    if (!test) assistance.emplace().registerRoutes(server, state);
     server.Post("/api/direct", [&](const Req& r, Res& res){
         if (!state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
         auto bodyDoc = parseBody(r.body);
@@ -498,6 +508,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             directBindPending.store(true, std::memory_order_release);
         }
     }
+    if (assist) {
+        std::lock_guard dlock(directServerMutex);
+        if (!applyDirectConfigLocked(directCfg, false, errOut)) return false;
+    }
     rtc.startHevcProbe();
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
@@ -548,6 +562,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             }
             if (hasSessions != powerActive) {
                 powerActive = hasSessions;
+                if (assist && assist->sessionsChanged) assist->sessionsChanged(hasSessions);
                 if (powerActive) {
                     transfer.syncSequence();
                     if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
@@ -605,6 +620,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         server.stop();
     });
     if (options && options->listening) options->listening(state.port);
+    if (assist && assist->listening) assist->listening(boundDirectPort);
     server.listen_after_bind();
     stopDirectServer();
     maintenance.request_stop();
@@ -612,7 +628,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     directMdns.stop();
     updaterMgr.setOnStateChanged(nullptr);
     sessions.clear();
-    if (state.physicalModes) restoreModes();
+    if (state.physicalModes && (!assist || restorePending)) restoreModes();
     return true;
 }
 }

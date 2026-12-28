@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="robots" content="noindex" />
+    <title>远程协助</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="stylesheet" href="/assist/portal.css" />
+    <script type="module" src="/assist/portal.js"></script>
+  </head>
+  <body>
+    <main>
+      <form id="login" hidden>
+        <h1>登录</h1>
+        <input id="password" type="password" autocomplete="current-password" aria-label="密码" placeholder="密码" required />
+        <button>登录</button>
+      </form>
+      <form id="connect" hidden>
+        <h1>远程协助</h1>
+        <input id="code" class="code" inputmode="numeric" autocomplete="off" aria-label="连接码" placeholder="000 000" maxlength="7" required />
+        <button>连接</button>
+      </form>
+      <section id="waiting" hidden>
+        <h1>等待对方允许</h1>
+        <div class="bar" role="progressbar" aria-label="等待对方允许"></div>
+        <button id="cancel" type="button" class="quiet">取消</button>
+      </section>
+      <section id="active" hidden>
+        <h1 id="hostName"></h1>
+        <a class="button" href="/">打开桌面</a>
+        <button id="end" type="button" class="danger">结束协助</button>
+      </section>
+      <p id="error" role="alert"></p>
+    </main>
+  </body>
+</html>

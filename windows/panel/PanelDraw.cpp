@@ -29,15 +29,22 @@ static void drawControl(int id) {
         bool wrapHint = (id == HintLabel && bh > px(22));
         drawText(controls[id].text, fmt, 0.0f, 0.0f, float(bw), float(bh), col,
                  DWRITE_TEXT_ALIGNMENT_LEADING, false, wrapHint);
-    } else if (id == TabTailscale || id == TabDirect) {
+    } else if (id == AssistTitle) {
+        const bool isCode = model.assistState == "code";
+        const bool isError = model.assistState == "offline" || model.assistState == "failed";
+        drawText(controls[id].text, isCode ? fmtCode.Get() : fmtHost.Get(), 0.0f, 0.0f, float(bw), float(bh),
+                 isError ? warnOrange : ink);
+    } else if (id == TabTailscale || id == TabDirect || id == TabAssist) {
         bool isTs = (id == TabTailscale);
-        bool selected = (isTs && shareTab == ShareTab::Tailscale) || (!isTs && shareTab == ShareTab::Direct);
-        bool active = isTs ? (!model.url.empty() && model.networkError.empty())
-                           : (model.directEnabled && model.directError.empty());
+        bool isAssist = (id == TabAssist);
+        bool selected = shareTab == (isTs ? ShareTab::Tailscale : isAssist ? ShareTab::Assist : ShareTab::Direct);
+        bool active = isTs       ? (!model.url.empty() && model.networkError.empty())
+                      : isAssist ? model.assistState == "active"
+                                 : (model.directEnabled && model.directError.empty());
         if (!selected && hot) {
             fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(6.0f), btnHover, line, 0.0f, 0.0f);
         }
-        std::wstring label = isTs ? L"Tailscale" : L"LAN / VPN";
+        std::wstring label = isTs ? L"Tailscale" : isAssist ? controls[id].text : L"LAN / VPN";
         auto *tf = selected ? fmtTabSemiBold.Get() : fmtTabMedium.Get();
         float tw = measureTextWidth(label, tf);
         float dotD = pxf(6.0f);
@@ -341,7 +348,7 @@ static void drawControl(int id) {
             }
         }
     } else {
-        bool primary = (id == Copy || id == DirCopyBtn);
+        bool primary = (id == Copy || id == DirCopyBtn || id == AssistPrimary);
         const QrCode *qrToDraw =
             (id == QR && qr && !compact()) ? &*qr
             : (id == DirQrBtn && directQr)         ? &*directQr
@@ -459,7 +466,8 @@ static void drawControl(int id) {
             }
         } else {
             auto name = controls[id].text;
-            bool copied = (id == Copy && tsCopied) || (id == DirCopyBtn && directCopied);
+            bool copied = (id == Copy && tsCopied) || (id == DirCopyBtn && directCopied) ||
+                          (id == AssistPrimary && assistCopied);
             COLORREF fg = !enabled ? muted : primary ? accentText : ink;
             if (primary && enabled) {
                 ensureShadows();
@@ -479,7 +487,7 @@ static void drawControl(int id) {
                 COLORREF edge = !enabled ? line : hot ? muted : line;
                 fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(9.0f), fill, edge, 1.0f, 1.0f);
             }
-            if (primary) {
+            if (primary && (id != AssistPrimary || copied)) {
                 float tw = measureTextWidth(name, fmtSemiBold.Get());
                 float iconW = pxf(14.0f), gap = pxf(6.0f);
                 float totalW = iconW + gap + tw;
@@ -600,7 +608,7 @@ void paint() {
         if (shareTab == ShareTab::Tailscale) {
             drawLaptopTile(pxf(36.0f), pxf(cardTopF + 15.0f), pxf(40.0f), pxf(40.0f), pxf(10.0f), false,
                            model.deviceType == "desktop");
-        } else if (model.directEnabled && cardH >= 120.0f) {
+        } else if (shareTab == ShareTab::Direct && model.directEnabled && cardH >= 120.0f) {
             auto divBr = makeBrush(dividerLine);
             const float divY = cardTopF + (model.directError.empty() ? 61.0f : 103.0f);
             rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(divY)),
@@ -619,7 +627,7 @@ void paint() {
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
         for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsGetTailscale, TsCopyAiBtn, DirectTitle, DirToggle,
                        DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
-                       DirQrBtn})
+                       DirQrBtn, AssistTitle, AssistSecondary, AssistPrimary})
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);
@@ -646,9 +654,8 @@ void paint() {
 
         // Fixed header centered segmented tab track
         {
-            constexpr float kSegW = 178.0f, kSegH = 26.0f;
-            float segX = float((width - int(kSegW)) / 2);
-            fillRoundRect(pxf(segX), pxf(11.0f), pxf(kSegW), pxf(kSegH), pxf(8.0f), segTrack, line,
+            const RECT seg = segmentDip();
+            fillRoundRect(pxf(float(seg.left)), pxf(11.0f), pxf(float(seg.right - seg.left)), pxf(26.0f), pxf(8.0f), segTrack, line,
                           highContrast ? 1.0f : darkMode ? 0.35f : 0.0f, 1.0f);
         }
 
@@ -659,9 +666,11 @@ void paint() {
             rt->DrawLine(D2D1::Point2F(0.0f, fy), D2D1::Point2F(pxf(float(width)), fy), dbr.Get(), 1.0f);
         }
 
-        fillRoundRect(pxf(float((width - 178) / 2 + 2) + 88 * tabAnim), pxf(13), pxf(86), pxf(22), pxf(6),
+        const RECT tab = controls[TabTailscale].rect;
+        const float tabStep = float(controls[TabDirect].rect.left - tab.left);
+        fillRoundRect(float(tab.left) + tabStep * tabAnim, pxf(13), float(tab.right - tab.left), pxf(22), pxf(6),
                       segSelected, line, highContrast ? 1.f : darkMode ? .85f : .45f);
-        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
+        for (int id : {StatusLabel, TabTailscale, TabDirect, TabAssist, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
             drawControl(id);
         const HRESULT endHr = rt->EndDraw();
         if (SUCCEEDED(endHr)) {

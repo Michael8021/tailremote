@@ -154,7 +154,12 @@ add_library(host STATIC
   host/updater/UpdaterApply.cpp
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
+  assist/Assist.cpp
+  assist/AssistTunnel.cpp
 )
+set(TAILREMOTE_ASSIST_SERVER "" CACHE STRING "Remote assist relay host name; empty leaves the feature out")
+target_include_directories(host PRIVATE assist)
+target_compile_definitions(host PRIVATE "TV_ASSIST_SERVER=\"${TAILREMOTE_ASSIST_SERVER}\"")
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
@@ -180,7 +185,7 @@ add_executable(TailRemote WIN32
   installer/TarUnpack.c
 )
 tv_add_version_rc(TailRemote "TailRemote" "TailRemote" "TailRemote.exe")
-target_include_directories(TailRemote PRIVATE host panel installer ../shared)
+target_include_directories(TailRemote PRIVATE host assist panel installer ../shared)
 target_link_libraries(TailRemote PRIVATE host comctl32 d2d1 dwrite uiautomationcore userenv)
 
 add_executable(tailremote-cli host/cli/CliMain.c)

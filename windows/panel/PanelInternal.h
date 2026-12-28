@@ -1,4 +1,5 @@
 #pragma once
+#include "Assist.h"
 #include "Model.h"
 #include "I18n.h"
 #include "updater/Updater.h"
@@ -50,7 +51,7 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23;
+               wakeDone = WM_APP + 23, assistDone = WM_APP + 24;
 
 enum ID {
     QR = 10,
@@ -72,13 +73,16 @@ enum ID {
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
     TsGetTailscale = 34,
+    TabAssist = 35,
+    AssistPrimary = 36,
+    AssistSecondary = 37,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
-    PeersTitle, EmptyLabel, FirstPeer
+    AssistTitle, PeersTitle, EmptyLabel, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
 
-enum class ShareTab { Tailscale, Direct };
+enum class ShareTab { Tailscale, Direct, Assist };
 
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 48;
@@ -102,7 +106,7 @@ struct ThemeState {
     bool drawingPanel = false;
     ComPtr<IDWriteFactory> dwFactory;
     ComPtr<IDWriteTextFormat> fmtRegular, fmtMedium, fmtSemiBold, fmtSmall, fmtHost, fmtPeer, fmtMono,
-        fmtTabMedium, fmtTabSemiBold;
+        fmtTabMedium, fmtTabSemiBold, fmtCode;
     ComPtr<ID2D1Bitmap> cardShadowBmp, btnGlowBmp, greenGlowBmp, compactGlowBmp;
     int shadowDpi = 0;
     bool shadowDark = false;
