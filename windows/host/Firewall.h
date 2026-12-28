@@ -13,6 +13,7 @@ bool firewallLocalPortsMatch(std::wstring_view actual, std::wstring_view expecte
 bool ensureFirewallRules(const std::wstring& programPath = {},
                          std::optional<uint16_t> directTcpPort = std::nullopt);
 bool requestElevatedFirewallSync();
+bool ensureAssistLanRule(bool mayPrompt);
 bool removeFirewallRules();
 
 } // namespace tv

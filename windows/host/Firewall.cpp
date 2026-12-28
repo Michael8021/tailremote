@@ -16,6 +16,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+constexpr wchar_t kAssistRuleName[] = L"TailRemote Assist (Private LAN UDP)";
 constexpr wchar_t kLegacyRuleName[] = L"TailRemote";
 constexpr wchar_t kUdpRuleName[] = L"TailRemote (UDP)";
 constexpr wchar_t kTcpRuleName[] = L"TailRemote (TCP)";
@@ -140,7 +141,8 @@ bool isUnrestrictedString(Bstr& val, const wchar_t* wildcard = L"*") {
 bool ruleMatches(INetFwRule* rule,
                  const std::wstring& programPath,
                  long protocol,
-                 std::wstring_view expectedLocalPorts) {
+                 std::wstring_view expectedLocalPorts,
+                 bool assistLan = false) {
     if (!rule) return false;
     VARIANT_BOOL enabled = VARIANT_FALSE;
     NET_FW_RULE_DIRECTION dir = NET_FW_RULE_DIR_OUT;
@@ -158,7 +160,12 @@ bool ruleMatches(INetFwRule* rule,
     if (FAILED(rule->get_Direction(&dir)) || dir != NET_FW_RULE_DIR_IN) return false;
     if (FAILED(rule->get_Action(&action)) || action != NET_FW_ACTION_ALLOW) return false;
     if (FAILED(rule->get_Protocol(&proto)) || proto != protocol) return false;
-    if (FAILED(rule->get_Profiles(&profiles)) || (profiles & kAllProfiles) != kAllProfiles) return false;
+    if (FAILED(rule->get_Profiles(&profiles))) return false;
+    if (assistLan) {
+        VARIANT_BOOL edge = VARIANT_TRUE;
+        if (profiles != NET_FW_PROFILE2_PRIVATE ||
+            FAILED(rule->get_EdgeTraversal(&edge)) || edge != VARIANT_FALSE) return false;
+    } else if ((profiles & kAllProfiles) != kAllProfiles) return false;
     if (FAILED(rule->get_ApplicationName(app.put())) || !pathsEqual(app, programPath)) return false;
     if (FAILED(rule->get_LocalPorts(localPorts.put())) ||
         !firewallLocalPortsMatch(localPorts ? std::wstring_view(localPorts) : std::wstring_view{}, expectedLocalPorts)) {
@@ -166,7 +173,10 @@ bool ruleMatches(INetFwRule* rule,
     }
     if (FAILED(rule->get_RemotePorts(remotePorts.put())) || !isUnrestrictedString(remotePorts)) return false;
     if (FAILED(rule->get_LocalAddresses(localAddrs.put())) || !isUnrestrictedString(localAddrs)) return false;
-    if (FAILED(rule->get_RemoteAddresses(remoteAddrs.put())) || !isUnrestrictedString(remoteAddrs)) return false;
+    if (FAILED(rule->get_RemoteAddresses(remoteAddrs.put()))) return false;
+    if (assistLan) {
+        if (!remoteAddrs || _wcsicmp(remoteAddrs, L"LocalSubnet") != 0) return false;
+    } else if (!isUnrestrictedString(remoteAddrs)) return false;
     if (FAILED(rule->get_ServiceName(serviceName.put())) || !isUnrestrictedString(serviceName)) return false;
     if (FAILED(rule->get_InterfaceTypes(ifaceTypes.put())) || !isUnrestrictedString(ifaceTypes, L"All")) return false;
     VARIANT ifaces;
@@ -182,7 +192,8 @@ bool addAllowRule(INetFwRules* rules,
                   const wchar_t* name,
                   const std::wstring& programPath,
                   long protocol,
-                  const std::wstring& localPorts) {
+                  const std::wstring& localPorts,
+                  bool assistLan = false) {
     ComPtr<INetFwRule> rule;
     if (FAILED(CoCreateInstance(__uuidof(NetFwRule), nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&rule))) || !rule) {
@@ -200,7 +211,12 @@ bool addAllowRule(INetFwRules* rules,
     }
     if (FAILED(rule->put_Direction(NET_FW_RULE_DIR_IN))) return false;
     if (FAILED(rule->put_Action(NET_FW_ACTION_ALLOW))) return false;
-    if (FAILED(rule->put_Profiles(NET_FW_PROFILE2_ALL))) return false;
+    if (assistLan) {
+        Bstr subnet(L"LocalSubnet");
+        if (!subnet || FAILED(rule->put_RemoteAddresses(subnet)) ||
+            FAILED(rule->put_EdgeTraversal(VARIANT_FALSE))) return false;
+    }
+    if (FAILED(rule->put_Profiles(assistLan ? NET_FW_PROFILE2_PRIVATE : NET_FW_PROFILE2_ALL))) return false;
     if (FAILED(rule->put_Enabled(VARIANT_TRUE))) return false;
     return SUCCEEDED(rules->Add(rule.Get()));
 }
@@ -304,15 +320,14 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     return ok;
 }
 
-bool requestElevatedFirewallSync() {
-    if (isProcessElevated()) return ensureFirewallRules();
+static bool runFirewallHelper(const wchar_t* argument) {
     const std::wstring exe = currentExePath();
     if (exe.empty()) return false;
     SHELLEXECUTEINFOW sei{sizeof(sei)};
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.lpVerb = L"runas";
     sei.lpFile = exe.c_str();
-    sei.lpParameters = L"--sync-firewall";
+    sei.lpParameters = argument;
     sei.nShow = SW_HIDE;
     if (!ShellExecuteExW(&sei)) return false;
     if (!sei.hProcess) return true;
@@ -321,6 +336,49 @@ bool requestElevatedFirewallSync() {
     GetExitCodeProcess(sei.hProcess, &code);
     CloseHandle(sei.hProcess);
     return wait == WAIT_OBJECT_0 && code == 0;
+}
+
+bool requestElevatedFirewallSync() {
+    return isProcessElevated() ? ensureFirewallRules() : runFirewallHelper(L"--sync-firewall");
+}
+
+// Only the interactive panel may ask for elevation. The helper derives the
+// executable path itself and never accepts a caller-supplied program or port.
+bool ensureAssistLanRule(bool mayPrompt) {
+    const auto target = fs::normalize(currentExePath());
+    if (target.empty()) return false;
+    ComScope com;
+    if (!com.ok) return false;
+    auto rules = openFirewallRules();
+    if (!rules) return false;
+    Bstr name(kAssistRuleName);
+    Bstr installedName(kUdpRuleName);
+    if (!name || !installedName) return false;
+    ComPtr<INetFwRule> installed;
+    if (SUCCEEDED(rules->Item(installedName, &installed)) &&
+        ruleMatches(installed.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*")) return true;
+
+    ComPtr<INetFwRule> existing;
+    const HRESULT hr = rules->Item(name, &existing);
+    if (SUCCEEDED(hr)) {
+        if (ruleMatches(existing.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*", true)) return true;
+        // Only retarget our own narrow rule after a portable folder move.
+        // Respect disabled rules and administrator changes.
+        Bstr previous;
+        if (!existing || FAILED(existing->get_ApplicationName(previous.put())) || !previous ||
+            !ruleMatches(existing.Get(), expandPath(previous), NET_FW_IP_PROTOCOL_UDP, L"*", true)) return false;
+    } else if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return false;
+
+    if (!isProcessElevated()) return mayPrompt && runFirewallHelper(L"--sync-assist-lan");
+    if (existing) {
+        Bstr app(target);
+        if (!app || FAILED(existing->put_ApplicationName(app))) return false;
+    } else if (!addAllowRule(rules.Get(), kAssistRuleName, target, NET_FW_IP_PROTOCOL_UDP, L"*", true)) {
+        return false;
+    }
+    ComPtr<INetFwRule> saved;
+    return SUCCEEDED(rules->Item(name, &saved)) &&
+           ruleMatches(saved.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*", true);
 }
 
 bool removeFirewallRules() {

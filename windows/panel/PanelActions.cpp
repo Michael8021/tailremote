@@ -1,5 +1,8 @@
 #include "BrowserSelect.h"
 #include "PanelState.h"
+#include "Firewall.h"
+#include "Service.h"
+#include <atomic>
 #include "WinFs.h"
 
 namespace panel_ui {
@@ -333,7 +336,21 @@ void toggleDirectOptimistic(bool next) {
 static void sendAssist(const char *action) {
     HWND owner = window;
     std::thread([owner, action] {
+        // Never elevate at login, on a remote request, or from the polling loop.
+        // Declining UAC still permits TURN. Reopening the panel allows a retry.
+        static std::atomic_bool starting{false};
+        const bool start = std::string_view(action) == "start";
+        if (start && starting.exchange(true)) return;
+        if (start) {
+            static const bool checked = tv::serviceManaged() || tv::ensureAssistLanRule(true);
+            (void)checked;
+            if (!IsWindow(owner)) {
+                starting = false;
+                return;
+            }
+        }
         auto reply = std::make_unique<tv::JsonDoc>(postAssist(action));
+        if (start) starting = false;
         if (PostMessageW(owner, assistDone, 0, (LPARAM)reply.get()))
             reply.release();
     }).detach();

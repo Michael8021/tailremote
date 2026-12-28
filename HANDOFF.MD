@@ -15,7 +15,7 @@
 | `tailrtc/src/ice_srflx.c` | 用媒体 socket 查询公网地址 |
 | `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端 |
 
-对上游文件的改动只有：`tailrtc` 的 CMake 和头文件，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`panel/*`。`web/` 不改。
+对上游文件的改动只有：`tailrtc` 的 CMake 和头文件，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`panel/*`。`web/` 不改。
 
 ## 分支
 
@@ -25,7 +25,7 @@
 
 - 协助必须做在主界面里、只有一个 exe、不弹窗、不改原界面的样子。独立窗口和第二个 exe 的方案已被否决。
 - 域名不进源码（仓库公开）。编译时由 `TAILREMOTE_ASSIST_SERVER` 注入，Actions 里是 Secret `ASSIST_SERVER`；为空则不显示协助标签。
-- 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
+- 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包和免安装 ZIP 用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
 - 提交用 GitHub noreply 邮箱，不要把真实邮箱推到公开仓库。
 - `pion/stun` 旧版会被一个畸形包打崩（GO-2026-6163）。CI 会跑 `govulncheck`，报漏洞就升级依赖。
 - 允许之后才会在 host 进程里另起一个只监听 127.0.0.1 的 `serve()`，有自己的口令和会话，不碰常规 host。它不能恢复常规 host 改过的分辨率。
@@ -43,11 +43,14 @@
 - 换 DNS 服务商后 `.top` 可能残留旧 DS 记录，公共 DNS 会返回 SERVFAIL。用 `dig DS 域名` 核对。
 - PowerShell 的 `Start-Process` 会在参数末尾多加一个空格，`--host ` 匹配不上，程序会按普通启动处理：电脑上装了原版就重新启动原版服务，然后自己退出（退出码 0）。脚本里用 `ProcessStartInfo` 且 `UseShellExecute=$false`。
 - `Start-Process -WindowStyle Hidden` 会把子进程的 WinForms 窗口一起藏起来，远程键鼠会落到后面的真实窗口。测输入前先确认测试窗口可见、已被点中。
-- 直接运行没安装的程序没有防火墙放行规则（规则按程序路径建），同一局域网内也会退到中转，不能拿来判断直连。
+- 免安装版不能假定已有防火墙放行规则。协助 host 传入 options，Host.cpp 跳过防火墙同步。核对实际 exe 路径、当前网络配置文件和 UDP 入站规则，不能用旧安装目录的规则判断。
+- 免安装版面板每次启动后首次点击“获取连接码”时检查当前 exe 的专用网络 LocalSubnet UDP 规则。缺失或目录变更时用独立的 --sync-assist-lan 请求 UAC，取消仍走正常 ICE 流程。不可调用原版 --sync-firewall 代替，它会同时管理全配置文件 UDP 和直连 TCP。验证用新目录，避免旧的手工规则掩盖问题。CI 在干净 Windows 上用发布 ZIP 验证首次创建、重复执行和移动目录。
+- 六位码协助浮窗里的 Peer relay 指 WebRTC TURN。排查时看浏览器选中的 ICE 地址对和局域网候选的收发记录。代理分流的 DIRECT 只决定出站路径，Tailscale 的 ping 和 DERP 状态也不能证明协助媒体走哪条路。
 - 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - `viewer.js` 必须用 `bundlePolicy: 'max-bundle'`。否则浏览器给每条轨道各收集一组地址，实际只用第一组，而 offer 一凑齐就发，可能只带上没人用的端口，要等 15 秒重连才通。
 - 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
+- 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发 zip 免安装版，或签名、向微软申诉。
 
 ## 测试
 
@@ -62,7 +65,7 @@ node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost
 
 - relay 已部署到自己的服务器并通过公网实测（直连和强制 TURN 都是 60 fps、零丢包）。部署细节、回退和登录信息在服务器自己的私有运维目录，不写在这里。
 - Windows 版已用 MSVC 编译，单元测试和界面测试通过，安装包约 550 KB。端到端结果看 `assist` 分支最新一次 Actions。
-- 真实 Windows 电脑（与控制端同一局域网）上，出码、请求、允许、出画面、结束都通过；画面走的是中转，约 30 fps、延迟约 400 ms。键鼠输入已验证。没验证的是真实异地直连。
+- 真实 Windows 电脑已验证出码、请求、允许、出画面、键鼠输入和结束。卸载原版后，免安装版没有匹配的 UDP 入站规则，六位码协助走 TURN。保持 Tailscale 关闭、代理配置不变，仅给当前 exe 添加限专用网络和本地子网的 UDP 入站规则，重新连接后用户确认显示 Direct。此对照仅验证同一局域网，真实异地打洞仍未验证。
 - 首帧偶尔要 20 多秒（真机约一半概率）已定位并修复，见“坑”里的 max-bundle；修复后对线上 relay 连测 6 轮都一次连通。真机还没用修复后的网页复测。
 - 真机重连时出现过一次 `/api/offer` 404，原因未查明。
 - relay 中转端口要避开系统临时端口（Linux 默认 32768 以上），否则流量统计和防火墙会误伤其他连接。
