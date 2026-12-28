@@ -339,7 +339,7 @@ static void testNv12EncoderSelectionAndEncode() {
             std::fprintf(stderr, "selectNv12Encoder(H265) failed on HW-HEVC host: %s\n", hevcErr.c_str());
         }
         CHECK(hevcEnc != nullptr);
-        CHECK(hevcImpl.rfind("hevc_mf", 0) == 0);
+        CHECK(hevcImpl.rfind("hevc_", 0) == 0);
 
         PacketCollector hevcCollector(*hevcEnc, VideoCodec::H265);
         for (int i = 0; i < 6; ++i) {

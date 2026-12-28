@@ -89,7 +89,7 @@ jobs:
           # Alone in a folder and renamed by the browser, as people will run it.
           $single = New-Item -ItemType Directory "$env:RUNNER_TEMP/Downloads"
           Copy-Item dist/TailRemote.exe "$single/TailRemote (1).exe"
-          foreach ($mode in @(@(), @('--relay-only'))) {
+          foreach ($mode in @(@(), @('--relay-only'), @('--find-direct'))) {
             node assist/e2e/assist.mjs --relay dist/relay.exe --host "$single/TailRemote (1).exe" --channel msedge --shots shots @mode
             if ($LASTEXITCODE -ne 0) { throw 'assist end-to-end test failed' }
           }

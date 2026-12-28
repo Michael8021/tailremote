@@ -1,4 +1,5 @@
 #include "Encoder.h"
+#include "AmfHevc.h"
 #include <codecapi.h>
 #include <d3d11.h>
 #include <mfapi.h>
@@ -58,11 +59,15 @@ struct Encoder::AsyncEventCallback final : IMFAsyncCallback {
 void Encoder::recordAsyncError(AsyncState& st, HRESULT hr, const char* op) {
     std::string msg;
     requireHr(hr, op, &msg);
+    recordAsyncError(st, std::move(msg));
+}
+
+void Encoder::recordAsyncError(AsyncState& st, std::string message) {
     {
         std::lock_guard lk(st.stateMutex);
         if (!st.hasAsyncError) {
             st.hasAsyncError = true;
-            st.asyncErrorMsg = std::move(msg);
+            st.asyncErrorMsg = std::move(message);
         }
     }
     st.stateCv.notify_all();
@@ -172,6 +177,7 @@ bool Encoder::waitPending(unsigned timeoutMs, std::string* err) {
 }
 
 bool Encoder::drain(unsigned timeoutMs, std::string* err) {
+    if (amf_) return waitPending(timeoutMs, err); // Every frame comes out on its own.
     if (!st_->mft) return true;
     if (async_) {
         {
@@ -386,21 +392,6 @@ bool Encoder::drainOutput(AsyncState& st, bool async, std::string* err, bool* pr
 
     LONGLONG sampleTime = 0;
     sample->GetSampleTime(&sampleTime);
-    int64_t outPts = sampleTime * 9 / 1000;
-    double encodeSeconds = 0.0;
-    {
-        std::lock_guard lk(st.stateMutex);
-        const auto now = std::chrono::steady_clock::now();
-        for (auto& e : st.ptsRing) {
-            if (e.valid && e.mfTime == sampleTime) {
-                outPts = e.pts;
-                encodeSeconds = std::chrono::duration<double>(now - e.submitTime).count();
-                e.valid = false;
-                break;
-            }
-        }
-    }
-
     ComPtr<IMFMediaBuffer> contig;
     if (!requireHr(sample->ConvertToContiguousBuffer(&contig), "ConvertToContiguousBuffer", err)) return false;
     BYTE* ptr = nullptr;
@@ -409,19 +400,37 @@ bool Encoder::drainOutput(AsyncState& st, bool async, std::string* err, bool* pr
     UINT32 cleanPoint = 0;
     sample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint);
     if (producedOut) *producedOut = true;
+    deliver(st, ptr, curLen, sampleTime, cleanPoint != 0);
+    contig->Unlock();
+    return true;
+}
+
+void Encoder::deliver(AsyncState& st, const uint8_t* data, size_t size, int64_t time, bool key) {
+    int64_t outPts = time * 9 / 1000;
+    double encodeSeconds = 0.0;
+    {
+        std::lock_guard lk(st.stateMutex);
+        const auto now = std::chrono::steady_clock::now();
+        for (auto& e : st.ptsRing) {
+            if (e.valid && e.mfTime == time) {
+                outPts = e.pts;
+                encodeSeconds = std::chrono::duration<double>(now - e.submitTime).count();
+                e.valid = false;
+                break;
+            }
+        }
+    }
     {
         std::lock_guard lk(st.callbackMutex);
         if (!st.stopping.load(std::memory_order_acquire) && st.packetCallback) {
-            st.packetCallback(EncodedPacket{ptr, curLen, outPts, cleanPoint != 0, encodeSeconds});
+            st.packetCallback(EncodedPacket{data, size, outPts, key, encodeSeconds});
         }
     }
-    contig->Unlock();
     {
         std::lock_guard lk(st.stateMutex);
         if (st.pendingOutputs > 0) --st.pendingOutputs;
     }
     st.stateCv.notify_all();
-    return true;
 }
 
 bool Encoder::createDxgiSurfaceBuffer(ID3D11Texture2D* tex, ComPtr<IMFMediaBuffer>& buffer, std::string* err) {
@@ -476,6 +485,10 @@ bool Encoder::acquireSoftwareInput(DWORD nv12Size, ComPtr<IMFSample>& sample,
 
 bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key,
                      std::string* err, bool isStaticSettle) {
+    if (amf_) {
+        ID3D11Texture2D* input = amf_->input(err);
+        return input && copyCaptured(input, texture, err) && submitAmf(pts, key, err, isStaticSettle);
+    }
     ComPtr<IMFSample> sample;
     ComPtr<IMFMediaBuffer> buffer;
 
@@ -504,23 +517,26 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key,
         if (!requireHr(MFCreateSample(&sample), "MFCreateSample", err)) return false;
         ComPtr<ID3D11Texture2D> dstTex;
         if (!acquirePoolTexture(sample.Get(), dstTex, err)) return false;
-        if (staging_) {
-            captureContext_->CopyResource(staging_.Get(), texture);
-            D3D11_MAPPED_SUBRESOURCE src{};
-            if (!setHrError(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &src), "Read cross-GPU frame", err))
-                return false;
-            const bool uploaded = uploadNv12ToTexture(
-                dstTex.Get(), static_cast<const uint8_t*>(src.pData), src.RowPitch, err);
-            captureContext_->Unmap(staging_.Get(), 0);
-            if (!uploaded) return false;
-        } else {
-            context_->CopySubresourceRegion(dstTex.Get(), 0, 0, 0, 0, texture, 0, nullptr);
-        }
+        if (!copyCaptured(dstTex.Get(), texture, err)) return false;
         if (!createDxgiSurfaceBuffer(dstTex.Get(), buffer, err)) return false;
         if (!requireHr(sample->AddBuffer(buffer.Get()), "Add input buffer", err)) return false;
     }
 
     return submitSample(sample.Get(), pts, key, err, isStaticSettle);
+}
+
+bool Encoder::copyCaptured(ID3D11Texture2D* dst, ID3D11Texture2D* src, std::string* err) {
+    if (!staging_) {
+        context_->CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, nullptr);
+        return true;
+    }
+    captureContext_->CopyResource(staging_.Get(), src);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (!setHrError(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Read cross-GPU frame", err))
+        return false;
+    const bool uploaded = uploadNv12ToTexture(dst, static_cast<const uint8_t*>(mapped.pData), mapped.RowPitch, err);
+    captureContext_->Unmap(staging_.Get(), 0);
+    return uploaded;
 }
 
 bool Encoder::createPoolTexture(ComPtr<ID3D11Texture2D>& out, std::string* err) {
@@ -606,6 +622,11 @@ bool Encoder::encodeNv12(const uint8_t* nv12, int64_t pts, bool key,
         if (err) *err = "Missing NV12 frame";
         return false;
     }
+    if (amf_) {
+        ID3D11Texture2D* input = amf_->input(err);
+        return input && uploadNv12ToTexture(input, nv12, static_cast<UINT>(width_), err) &&
+               submitAmf(pts, key, err, isStaticSettle);
+    }
     ComPtr<IMFSample> sample;
     ComPtr<IMFMediaBuffer> buffer;
     if (software_) {
@@ -627,38 +648,70 @@ bool Encoder::encodeNv12(const uint8_t* nv12, int64_t pts, bool key,
     return submitSample(sample.Get(), pts, key, err, isStaticSettle);
 }
 
-bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
-                           std::string* err, bool isStaticSettle) {
-    const LONGLONG frameDur = 10000000LL / fps_;
-    const LONGLONG maxDur = isStaticSettle
-        ? std::max<LONGLONG>(frameDur, 2500000LL)
-        : (frameDur * 2LL);
-    LONGLONG sampleDur = frameDur;
-    LONGLONG mfTime = 0;
+Encoder::Timing Encoder::nextTiming(int64_t pts, bool isStaticSettle) {
+    const int64_t frameDur = 10000000LL / fps_;
+    const int64_t maxDur = isStaticSettle ? std::max<int64_t>(frameDur, 2500000LL) : (frameDur * 2LL);
+    int64_t sampleDur = frameDur;
+    int64_t mfTime = 0;
     if (hasLastPts_) {
         const int64_t deltaPts = static_cast<int32_t>(static_cast<uint32_t>(pts) - static_cast<uint32_t>(lastPts_));
         if (deltaPts > 0) {
-            const LONGLONG elapsed100ns = (deltaPts * 1000LL) / 9LL;
-            sampleDur = std::clamp<LONGLONG>(elapsed100ns, frameDur, maxDur);
+            const int64_t elapsed100ns = (deltaPts * 1000LL) / 9LL;
+            sampleDur = std::clamp<int64_t>(elapsed100ns, frameDur, maxDur);
         }
         mfTime = lastMfTime_ + sampleDur;
     }
     lastPts_ = pts;
     lastMfTime_ = mfTime;
     hasLastPts_ = true;
-    if (!requireHr(sample->SetSampleTime(mfTime), "SetSampleTime", err)) return false;
-    if (!requireHr(sample->SetSampleDuration(sampleDur), "SetSampleDuration", err)) return false;
+    return {mfTime, sampleDur, frameDur};
+}
 
-    auto applyEffectiveBitrateLocked = [&] {
-        if (targetBitrate_ <= 0) return;
-        int effectiveBitrate = targetBitrate_;
-        if (!vbrRateControl_ && isStaticSettle && sampleDur > frameDur) {
-            const int64_t scaled = (static_cast<int64_t>(targetBitrate_) * sampleDur) / frameDur;
-            const int64_t cap = std::min<int64_t>(static_cast<int64_t>(targetBitrate_) * 8LL, 100000000LL);
-            effectiveBitrate = static_cast<int>(std::clamp<int64_t>(scaled, targetBitrate_, cap));
+void Encoder::applyEffectiveBitrate(const Timing& timing, bool isStaticSettle) {
+    if (targetBitrate_ <= 0) return;
+    int effectiveBitrate = targetBitrate_;
+    if (!vbrRateControl_ && isStaticSettle && timing.duration > timing.frame) {
+        const int64_t scaled = (static_cast<int64_t>(targetBitrate_) * timing.duration) / timing.frame;
+        const int64_t cap = std::min<int64_t>(static_cast<int64_t>(targetBitrate_) * 8LL, 100000000LL);
+        effectiveBitrate = static_cast<int>(std::clamp<int64_t>(scaled, targetBitrate_, cap));
+    }
+    if (effectiveBitrate != appliedBitrate_) applyBitrate(effectiveBitrate);
+}
+
+bool Encoder::submitAmf(int64_t pts, bool key, std::string* err, bool isStaticSettle) {
+    const Timing timing = nextTiming(pts, isStaticSettle);
+    {
+        // AMF would queue many frames; more than one waiting only adds delay.
+        std::unique_lock lk(st_->stateMutex);
+        const bool ready = st_->stateCv.wait_for(lk, std::chrono::milliseconds(inputTimeoutMs_), [&] {
+            return st_->pendingOutputs < 2 || st_->hasAsyncError || st_->stopping.load(std::memory_order_acquire);
+        });
+        if (st_->hasAsyncError) {
+            if (err) *err = st_->asyncErrorMsg;
+            return false;
         }
-        if (effectiveBitrate != appliedBitrate_) applyBitrate(effectiveBitrate);
-    };
+        if (!ready || st_->stopping.load(std::memory_order_acquire)) {
+            st_->timedOut = !ready;
+            if (err) *err = ready ? "Encoder stopping" : "Timed out waiting for encoder output";
+            return false;
+        }
+        ++st_->pendingOutputs;
+        st_->ptsRing[st_->ptsWrite++ & 63u] = {timing.time, pts, std::chrono::steady_clock::now(), true};
+    }
+    std::lock_guard mlk(st_->mftMutex);
+    applyEffectiveBitrate(timing, isStaticSettle);
+    if (amf_->submit(timing.time, timing.duration, key, err)) return true;
+    std::lock_guard slk(st_->stateMutex);
+    --st_->pendingOutputs;
+    return false;
+}
+
+bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
+                           std::string* err, bool isStaticSettle) {
+    const Timing timing = nextTiming(pts, isStaticSettle);
+    const LONGLONG mfTime = timing.time;
+    if (!requireHr(sample->SetSampleTime(mfTime), "SetSampleTime", err)) return false;
+    if (!requireHr(sample->SetSampleDuration(timing.duration), "SetSampleDuration", err)) return false;
 
     if (async_) {
         {
@@ -683,7 +736,7 @@ bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
             st_->ptsRing[st_->ptsWrite++ & 63u] = {mfTime, pts, std::chrono::steady_clock::now(), true};
         }
         std::lock_guard mlk(st_->mftMutex);
-        applyEffectiveBitrateLocked();
+        applyEffectiveBitrate(timing, isStaticSettle);
         if (key) setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
         if (!requireHr(st_->mft->ProcessInput(inStreamId_, sample, 0), "ProcessInput (async)", err)) return false;
         std::lock_guard slk(st_->stateMutex);
@@ -697,7 +750,7 @@ bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
     }
     {
         std::lock_guard mlk(st_->mftMutex);
-        applyEffectiveBitrateLocked();
+        applyEffectiveBitrate(timing, isStaticSettle);
         if (key) setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
         if (!requireHr(st_->mft->ProcessInput(inStreamId_, sample, 0), "ProcessInput (sync)", err)) return false;
     }

@@ -64,12 +64,14 @@ add_library(media STATIC
   host/media/DesktopCapture.cpp
   host/media/DesktopColor.cpp
   host/media/DesktopGdi.cpp
+  host/media/AmfHevc.cpp
   host/media/Encoder.cpp
   host/media/EncoderFrame.cpp
   host/media/EncoderSelection.cpp
 )
 target_sources(media INTERFACE $<TARGET_OBJECTS:noeh_stubs>)
 target_include_directories(media PUBLIC host host/json)
+target_include_directories(media SYSTEM PRIVATE third_party/AMF/include)
 target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 if(MSVC)
   target_link_options(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)

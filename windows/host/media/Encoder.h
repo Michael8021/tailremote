@@ -23,6 +23,7 @@ struct IMFDXGIDeviceManager;
 struct ICodecAPI;
 
 namespace tv {
+class AmfHevc;
 enum class VideoCodec { H264, H265 };
 
 struct EncodedPacket {
@@ -103,6 +104,8 @@ private:
     static bool reconfigureOutputType(AsyncState& st, std::string* err);
     static bool drainOutput(AsyncState& st, bool async, std::string* err, bool* producedOut = nullptr);
     static void recordAsyncError(AsyncState& st, HRESULT hr, const char* op);
+    static void recordAsyncError(AsyncState& st, std::string message);
+    static void deliver(AsyncState& st, const uint8_t* data, size_t size, int64_t time, bool key);
     static void onAsyncEvent(const std::shared_ptr<AsyncState>& st, IMFAsyncCallback* self, IMFAsyncResult* result);
     bool startAsyncEvents(std::string* err);
     bool acquireSoftwareInput(DWORD nv12Size, ComPtr<IMFSample>& sample,
@@ -110,11 +113,18 @@ private:
     bool createPoolTexture(ComPtr<ID3D11Texture2D>& out, std::string* err);
     bool acquirePoolTexture(IMFSample* sample, ComPtr<ID3D11Texture2D>& out, std::string* err);
     bool uploadNv12ToTexture(ID3D11Texture2D* dstTex, const uint8_t* srcData, UINT srcRowPitch, std::string* err);
+    bool copyCaptured(ID3D11Texture2D* dst, ID3D11Texture2D* src, std::string* err);
+    bool openAmf(std::string* err);
+    bool submitAmf(int64_t pts, bool key, std::string* err, bool isStaticSettle);
     bool submitSample(IMFSample* sample, int64_t pts, bool key,
                       std::string* err, bool isStaticSettle);
+    struct Timing { int64_t time = 0, duration = 0, frame = 0; };
+    Timing nextTiming(int64_t pts, bool isStaticSettle);
+    void applyEffectiveBitrate(const Timing& timing, bool isStaticSettle);
     void applyBitrate(int bitrate);
 
     std::shared_ptr<AsyncState> st_;
+    std::unique_ptr<AmfHevc> amf_; // In place of st_->mft for hevc_amf.
     ComPtr<IMFAsyncCallback> eventCallback_;
     ComPtr<ICodecAPI> codecApi_;
     ComPtr<ID3D11Device> encodeDevice_;

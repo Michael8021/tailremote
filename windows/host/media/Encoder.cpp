@@ -1,4 +1,5 @@
 #include "Encoder.h"
+#include "AmfHevc.h"
 #include <codecapi.h>
 #include <d3d10.h>
 #include <d3d11.h>
@@ -80,7 +81,8 @@ void Encoder::setCodecU32(ICodecAPI* api, const GUID& prop, UINT32 val) {
     api->SetValue(&prop, &v);
 }
 
-std::vector<std::string> encoders(UINT /*vendor*/, VideoCodec codec) {
+std::vector<std::string> encoders(UINT vendor, VideoCodec codec) {
+    if (codec == VideoCodec::H265 && vendor == kVendorAmd) return {"hevc_amf", "hevc_mf"};
     return {codec == VideoCodec::H265 ? "hevc_mf" : "h264_mf"};
 }
 
@@ -171,6 +173,7 @@ Encoder::~Encoder() {
     }
     eventCallback_.Reset();
     codecApi_.Reset();
+    amf_.reset();
     st_.reset();
     pool_.clear();
     swInBuffer_.Reset();
@@ -186,7 +189,7 @@ Encoder::~Encoder() {
 
 bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int h, int fps, int bitrate,
                    ID3D11Device* encodeDevice, std::string* err, H264Profile h264Profile, bool hdr) {
-    if (st_->mft || eventCallback_) { if (err) *err = "Encoder already open"; return false; }
+    if (st_->mft || eventCallback_ || amf_) { if (err) *err = "Encoder already open"; return false; }
     if (!ensureMediaFoundation(err)) return false;
 
     software_ = (backend == "h264_mf_software");
@@ -238,6 +241,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         if (!setHrError(device->CreateTexture2D(&desc, nullptr, &staging_), "Create fallback readback surface", err))
             return false;
     }
+
+    if (backend == "hevc_amf") return openAmf(err);
 
     const GUID outSubtype = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
     const GUID inSubtype = hdr_ ? MFVideoFormat_P010 : MFVideoFormat_NV12;
@@ -470,9 +475,23 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     return true;
 }
 
+bool Encoder::openAmf(std::string* err) {
+    auto amf = std::make_unique<AmfHevc>();
+    AsyncState* st = st_.get(); // Outlives amf_, whose thread ends with it.
+    if (!amf->open(encodeDevice_.Get(), width_, height_, fps_, targetBitrate_, hdr_,
+                   [st](const uint8_t* data, size_t size, int64_t time, bool key) { deliver(*st, data, size, time, key); },
+                   [st](const std::string& message) { recordAsyncError(*st, message); }, err))
+        return false;
+    amf_ = std::move(amf);
+    friendlyName_ = "AMF HEVC";
+    async_ = true;
+    return true;
+}
+
 void Encoder::applyBitrate(int bitrate) {
-    if (!codecApi_ || bitrate <= 0) return;
+    if (bitrate <= 0 || (!codecApi_ && !amf_)) return;
     appliedBitrate_ = bitrate;
+    if (amf_) return amf_->setBitrate(bitrate);
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(bitrate));
     if (!vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));

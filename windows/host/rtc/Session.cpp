@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "media/AmfHevc.h"
 #include "media/MediaClock.h"
 #include "media/TimerResolution.h"
 #include "Service.h"
@@ -297,9 +298,9 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         const std::string requested = toUpperAscii(codec);
         const bool autoSelect = requested.empty() || requested == "AUTO";
         const std::string prefUpper = toUpperAscii(preferredCodec);
-        // AMD's HEVC encoder ignores the QP floor and spends tens of Mbps on a nearly still desktop;
-        // its H.264 encoder does not. Beyond 4096 pixels only HEVC keeps the full resolution.
-        const bool h264Saves = display_.vendor == kVendorAmd &&
+        // Without AMF, AMD's HEVC encoder spends tens of Mbps on a nearly still desktop; its H.264
+        // encoder does not. Beyond 4096 pixels only HEVC keeps the full resolution.
+        const bool h264Saves = display_.vendor == kVendorAmd && !AmfHevc::available() &&
                                display_.bounds.right - display_.bounds.left <= 4096;
         const bool asksH265 = (!autoSelect && (requested == "H265" || requested == "HEVC")) ||
                               (autoSelect && ((!h264Saves && (prefUpper == "H265" || prefUpper == "HEVC")) || (hdr && display_.hdr)));

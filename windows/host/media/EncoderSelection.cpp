@@ -17,6 +17,12 @@ using Clock = std::chrono::steady_clock;
 struct Candidate { std::string name, label; ComPtr<ID3D11Device> device; };
 struct Measured { Candidate candidate; EncoderMetrics metrics; };
 using CacheKey = std::tuple<LONG, DWORD, int, int, int, VideoCodec, H264Profile, bool>;
+// Media Foundation's AMD HEVC encoder wastes bandwidth (see AmfHevc.h), however fast it is.
+bool isReserve(const Candidate& c, const std::vector<Measured>& ranked) {
+    return c.name == "hevc_mf" && std::any_of(ranked.begin(), ranked.end(), [&](const Measured& m) {
+        return m.candidate.name == "hevc_amf" && m.candidate.device == c.device;
+    });
+}
 std::mutex cacheMutex;
 FlatMap<CacheKey, std::string> cache;
 
@@ -105,6 +111,7 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
     std::vector<Measured> ranked;
     std::unique_ptr<Encoder> ready;
     auto tryCandidate = [&](Candidate c, bool onCaptureGpu) {
+        if (isReserve(c, ranked)) return;
         if (std::find(failed.begin(), failed.end(), c.label) != failed.end()) return;
         std::string candErr;
         auto encoder = open(c, &candErr);
@@ -231,6 +238,7 @@ std::unique_ptr<Encoder> selectNv12Encoder(int width, int height, VideoCodec cod
             if (SUCCEEDED(device.As(&guard))) guard->SetMultithreadProtected(TRUE);
             for (auto& name : encoders(d.VendorId, codec)) {
                 Candidate c{name, name + " (GPU " + std::to_string(i) + ")", device};
+                if (isReserve(c, ranked)) continue;
                 if (std::find(failed.begin(), failed.end(), c.label) != failed.end()) continue;
                 std::string candErr;
                 auto encoder = open(c, &candErr);
