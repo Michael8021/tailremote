@@ -492,6 +492,21 @@ func TestLimits(t *testing.T) {
 	f.host("").expect(t, "end")
 }
 
+func TestStrangersCannotLockOutTheOwner(t *testing.T) {
+	f := newFixture(t)
+	owner := f.client()
+	owner.login()
+	for f.s.loginAll.allow("") {
+	}
+	owner.login()
+	f.s.hub.mu.Lock()
+	clear(f.s.signedIn)
+	f.s.hub.mu.Unlock()
+	if s, _ := owner.post("/assist/login", map[string]string{"code": "wrong"}); s != 429 {
+		t.Fatal("a new address is not limited: ", s)
+	}
+}
+
 func TestTURNPeerPolicy(t *testing.T) {
 	for ip, want := range map[string]bool{
 		"8.8.8.8": true, "127.0.0.1": false, "10.0.0.1": false, "192.168.1.2": false, "100.100.100.100": false,

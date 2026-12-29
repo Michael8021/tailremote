@@ -67,6 +67,7 @@ type server struct {
 	totp       *totp
 	loginLimit *limiter
 	loginAll   *limiter
+	signedIn   map[string]bool // Addresses that signed in before. Guarded by hub.mu.
 	codeLimit  *limiter
 	agentLimit *limiter
 	proxy      *httputil.ReverseProxy
@@ -78,7 +79,7 @@ func newServer(cfg config) (*server, error) {
 		return nil, fmt.Errorf("invalid origin %q", cfg.origin)
 	}
 	s := &server{
-		cfg: cfg, host: u.Host, hub: newHub(), viewers: map[string]*viewer{},
+		cfg: cfg, host: u.Host, hub: newHub(), viewers: map[string]*viewer{}, signedIn: map[string]bool{},
 		totp: &totp{key: cfg.loginKey},
 		// Three of a million codes are right at any time, so guessing has to stay slow, from everywhere together.
 		loginLimit: newLimiter(10, 15*time.Minute),
@@ -323,13 +324,15 @@ func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request, code string) {
-	if !s.loginLimit.allow(s.clientIP(r)) || !s.loginAll.allow("") {
+	ip := s.clientIP(r)
+	s.hub.mu.Lock()
+	now, known := s.hub.now(), s.signedIn[ip]
+	s.hub.mu.Unlock()
+	// Strangers who use up the common limit must not lock out the place where the owner usually is.
+	if !s.loginLimit.allow(ip) || (!known && !s.loginAll.allow("")) {
 		fail(w, http.StatusTooManyRequests, "limited")
 		return
 	}
-	s.hub.mu.Lock()
-	now := s.hub.now()
-	s.hub.mu.Unlock()
 	if !s.totp.check(code, now) {
 		fail(w, http.StatusUnauthorized, "login")
 		return
@@ -337,6 +340,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, code string) {
 	token := randomToken()
 	s.hub.mu.Lock()
 	s.viewers[hashKey(token)] = &viewer{until: now.Add(viewerLifetime)}
+	s.signedIn[ip] = true
 	s.hub.mu.Unlock()
 	s.setCookie(w, token)
 	writeJSON(w, http.StatusOK, struct{}{})

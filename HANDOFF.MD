@@ -68,7 +68,7 @@
 
 - 域名不进源码（仓库公开）。编译时由 `TAILREMOTE_ASSIST_SERVER` 注入，Actions 里是 Secret `ASSIST_SERVER`；为空则不显示协助标签。
 - 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包和单 exe 用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
-- 提交用 GitHub noreply 邮箱，不要把真实邮箱推到公开仓库。
+- 提交用 GitHub noreply 邮箱，不要把真实邮箱推到公开仓库。全局 git 设置是真实邮箱，2026-12-29 因此推错过 10 个提交。新克隆后先 `git config user.email <noreply 地址>`，推送前用 `git log --format=%ae main..` 核对。
 - 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，rebase 时保留。
 - 单 exe 由 `windows/portable.ps1` 把发布 ZIP 里压缩过的网页和许可证写进 exe 资源，`Server::embedded` 读取。浏览器可能把它存成 `TailRemote (1).exe`，所以重新启动自己要用 `executablePath()`，不能写死文件名。
 - 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
@@ -83,7 +83,7 @@
 - TURN 协议本身只在建立和续期时核对账号，会话结束后已建好的中转还会继续到过期。`turn.go` 记录每个中转端口属于哪次会话，结束时直接关掉，由 `TestTURNCredentialsEndWithSession` 守着。
 - 控制端也没有 UDP 时，TURN 要能把包发给 relay 自己的公网 IP。权限检查只看得到 IP，看不到端口，所以在 `relayConn.WriteTo` 里再按端口放行，只准发给这种 host 端口。不要放宽这里，否则又成了访问 VPS 内部服务的跳板。
 - `pion/stun` 旧版会被一个畸形包打崩（GO-2026-6163）。CI 会跑 `govulncheck`，报漏洞就升级依赖。
-- 登录只用动态密码（用户决定，不想记长密码），密钥在服务器的 `/etc/<名字>/login.key`，`relay -new-login-key` 可以生成新的。同一时刻有 3 个有效码，所以限次要紧：每 IP 15 分钟 10 次，全部来源合计每小时 60 次，放宽前先算被猜中的概率。每个码只能用一次，在两台电脑上连着登录要等下一个码。
+- 登录只用动态密码（用户决定，不想记长密码），密钥在服务器的 `/etc/<名字>/login.key`，`relay -new-login-key` 可以生成新的。同一时刻有 3 个有效码，所以限次要紧：每 IP 15 分钟 10 次，全部来源合计每小时 60 次（登录成功过的 IP 不受合计限制，免得别人乱试把用户锁在外面；重启后清零），放宽前先算被猜中的概率。每个码只能用一次，在两台电脑上连着登录要等下一个码。
 - 登录 12 小时有效，会话进行中由 `/assist/state` 轮询自动续期，Cookie 和服务端记录要一起续。
 
 ### 连接：先通
