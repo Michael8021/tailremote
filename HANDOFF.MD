@@ -15,7 +15,7 @@
 | 位置 | 内容 |
 | --- | --- |
 | `assist/relay` | VPS 服务：登录、连接码、API 隧道、内嵌 STUN/TURN（pion） |
-| `assist/portal` | 协助网页；`viewer.js` 由 relay 注入官方网页，给 WebRTC 加上 TURN |
+| `assist/portal` | 协助网页，`get.html` 是下载和分步图解；`viewer.js` 由 relay 注入官方网页，给 WebRTC 加上 TURN |
 | `windows/assist` | 协助控制器（`Assist.cpp`，在 host 进程里）、隧道、协助文案 |
 | `windows/panel` | 主界面多一个“远程协助”标签，沿用原卡片样式；只通过本机 `/api/assist` 和 host 通信 |
 | `assist/relay/detour.go`、`windows/assist/AssistDetour.cpp` | 对方网络封 UDP 时，媒体改走 WebSocket |
@@ -104,8 +104,8 @@
 - 请路由器开端口（UPnP）只在被控端做，全自动，浏览器做不到也不需要。`RouterPort.c` 是协议，`AssistRouter.cpp` 管时机：打开协助时找路由器，每次会话开一个端口，结束就关；租期 600 秒，中途续，程序崩了也会自己过期。只接受默认网关自己的回答；只支持永久规则的路由器（错误 725）不动它；路由器的外网 IP 和 STUN 查到的不同（运营商还有一层 NAT）时不开。找路由器的线程没人等它，等它会拖慢退出，下一次启动会失败。
 - 猜端口：控制端网络换端口但按顺序往上数时，`viewer.js` 每轮找直连先查出当前数到几，在 offer 里加一行 `a=x-ports:<ip> <首>-<末>`，引擎 `tailrtc_open_toward` 朝这些端口各发一个 TTL 4 的包，只打开自己这边的路由器和防火墙，到不了对方网络，不像扫端口。每轮最多 512 个。端口随机变、对方路由器也不能开端口时，仍然只能中转。
 - 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。关掉代理后最多约 15 秒会自动切到直连。
-- 上一条在 relay 地址设了绕过 TUN 时最难看出来：STUN 直连，查到的是真实地址，只有一个端口，以前浮窗会写“双方网络未能打通”。现在走中转时，`viewer.js` 的 `checkAddress` 会从同一个端口再问一次 Cloudflare 的 STUN，两边看到的地址不同就写“你的代理或网络限制直连”；它用单独的连接，不影响找直连。人工排查时先在控制端 `route -n get <对方公网 IP>`，出口是 `utun` 就是它；代理出口恰好是 relay 那台 VPS 时，在 VPS 上抓发往对方的 UDP 也能看到。用户说代理关了，也要看 `scutil --nc list` 是否仍为 Connected，可能只关了系统代理或换了模式。
-- 代理规则命中 DIRECT 也不够：Shadowrocket 的 DIRECT 会由它自己的 socket 转发，每个目标换一个随机端口，和 STUN 查到的仍对不上。不关代理的验证办法：`sudo route -n add -host <对方公网 IP> <本地网关>`，只让对方绕开 TUN。实测约 1 秒切到直连，删掉路由约 10 秒后退回中转。
+- 上一条在 relay 地址设了绕过 TUN 时最难看出来：STUN 直连，查到的是真实地址，只有一个端口，以前浮窗会写“双方网络未能打通”。现在走中转时，`viewer.js` 的 `checkAddress` 会从同一个端口再问一次 Cloudflare 的 STUN，两边看到的地址不同就写“你的代理或网络限制直连”；它用单独的连接，不影响找直连，由画面统计触发，走中转时每 15 秒一次，直连后就不问了。测试里按 `__pcs.at(-1)` 取画面连接时，要先排除这种没有 TURN 的连接。人工排查时先在控制端 `route -n get <对方公网 IP>`，出口是 `utun` 就是它；代理出口恰好是 relay 那台 VPS 时，在 VPS 上抓发往对方的 UDP 也能看到。用户说代理关了，也要看 `scutil --nc list` 是否仍为 Connected，可能只关了系统代理或换了模式。
+- 代理规则命中 DIRECT 也不够：Shadowrocket 的 DIRECT 会由它自己的 socket 转发，每个目标换一个随机端口，和 STUN 查到的仍对不上。不关代理的验证办法：`sudo route -n add -host <对方公网 IP> <本地网关>`，只让对方绕开 TUN。实测约 1 秒切到直连，删掉路由约 10 秒后退回中转。用户也确认过：完全断开 Shadowrocket 后能直连。
 - ICE restart 之后 `iceGatheringState` 可能还停在上一轮的 `complete`，直接返回会发出不带地址的 offer。`gathered(pc, enough, true)` 会忽略这个旧状态。
 - Windows 上 UDP 包 TTL 耗尽会让之后的 `recvfrom` 报 `WSAENETRESET`，引擎用 `SIO_UDP_NETRESET` 关掉了。
 - 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
@@ -162,6 +162,7 @@ node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost
 
 - 已上线，用户从公司网络连接并传过文件，也在清空过的 Windows 上从第一次打开测到远程控制，确认没问题。真机（RX 5700）验证过：出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
 - 真机实测（同城直连）：传文件约 10 MB/s，走 VPS 是 2.8 MB/s；下载 200 MB 时画面没有一次卡顿，延迟只多 10 ms，被控端 CPU 约占一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
+- 动态密码、新网页、下载图解、代理提示、去掉闪烁：代码和 CI 已完成，等用户同意后上线。这次换了启动参数（`-password-file` 改成 `-login-key-file`），已装好的服务器要先放好 `login.key`、改 systemd 配置，再 `update`；`update` 自动退回或手动 `rollback` 到旧 relay 时，要把 systemd 配置一起改回去，否则旧程序不认识新参数、起不来。
 - 没测过：`deploy.sh install` 用真实域名签证书。
 - 原因未查明：真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
 - 没买代码签名证书（用户决定），所以下载后双击会有 SmartScreen 提示。
