@@ -29,7 +29,7 @@
 
 1. 按上面 rebase。冲突多半在 `tailrtc/src/sctp*.c/h`、`Session.cpp` 和 `panel/*`。把现在的改动套到 v2.5.0 上试过，冲突 3 个文件，都在 SCTP；套到 v2.4.0 上冲突 13 个。越早跟越省事，不要攒几个大版本。
 2. 解冲突时保留“坑”里写了原因的改动，尤其是停用官方更新源。上游网页加了内联脚本或外部资源时改 `serveWeb`。
-3. 推 `assist`，Actions 全绿（relay、nat、windows）才算好。版本号自动取自 `CHANGELOG.md`。
+3. 推 `assist`，Actions 全绿才算好。版本号自动取自 `CHANGELOG.md`。
 4. `assist/deploy/deploy.sh <配置> update`。
 5. 真机连一次，看直连、传文件和结束。
 
@@ -111,7 +111,7 @@
 node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only | --find-direct | --no-udp]
 ```
 
-`.github/workflows/assist.yml` 编译 Windows 版，并用真实程序跑同一套端到端测试（`panel.ps1` 通过 UI Automation 点主界面），并上传界面截图。
+`.github/workflows/assist.yml` 编译 Windows 版，再在五台机器上同时用真实程序跑同一套端到端测试（程序用固定端口，一台机器只能跑一种；exe 加密后在任务之间传递）（`panel.ps1` 通过 UI Automation 点主界面），并上传界面截图。
 
 ## 状态（2026-12-28）
 
