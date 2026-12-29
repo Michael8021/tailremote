@@ -5,6 +5,7 @@
  */
 #include "tailrtc_internal.h"
 
+#include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/select.h>
@@ -23,6 +24,16 @@
 #define PUNCH_NEAR_MS 4000u
 #define PUNCH_TOTAL_MS 12000u
 
+static void set_ttl(tailrtc_t *rtc, int ttl)
+{
+    (void)tailrtc_setsockopt(rtc->sock, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
+#if defined(__APPLE__)
+    if (rtc->is_dual_stack) {
+        (void)tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &ttl, sizeof(ttl));
+    }
+#endif
+}
+
 int tailrtc_punch_active(tailrtc_t *rtc, uint64_t now_ms)
 {
     if (!rtc->nat_punch) {
@@ -39,13 +50,66 @@ void tailrtc_punch_ttl(tailrtc_t *rtc, uint64_t now_ms, int begin)
     if (!rtc->nat_punch || now_ms - rtc->punch_start_ms >= PUNCH_NEAR_MS + 1000u) {
         return;
     }
-    int ttl = begin && now_ms - rtc->punch_start_ms < PUNCH_NEAR_MS ? PUNCH_NEAR_TTL : 128;
-    (void)tailrtc_setsockopt(rtc->sock, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
-#if defined(__APPLE__)
-    if (rtc->is_dual_stack) {
-        (void)tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &ttl, sizeof(ttl));
+    set_ttl(rtc, begin && now_ms - rtc->punch_start_ms < PUNCH_NEAR_MS ? PUNCH_NEAR_TTL : 128);
+}
+
+/* Each packet only has to pass our own NAT and firewall. Not reaching the peer's network also means
+ * that nobody there sees what would look like a port scan. */
+#define TOWARD_PER_TICK 16
+
+void tailrtc_toward_tick(tailrtc_t *rtc)
+{
+    if (!atomic_load_explicit(&rtc->toward_left, memory_order_acquire)) return;
+    /* A STUN indication: means nothing and asks for no answer. */
+    static const uint8_t packet[20] = { 0x00, 0x11, 0, 0, 0x21, 0x12, 0xA4, 0x42 };
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    int left = atomic_load_explicit(&rtc->toward_left, memory_order_relaxed);
+    set_ttl(rtc, PUNCH_NEAR_TTL);
+    for (int i = 0; i < TOWARD_PER_TICK && left > 0; i++) {
+        struct sockaddr_storage raw, dest;
+        socklen_t dest_len = 0;
+        memset(&raw, 0, sizeof(raw));
+        struct sockaddr_in *sin = (struct sockaddr_in *)&raw;
+        sin->sin_family = AF_INET;
+        sin->sin_port = htons(rtc->toward_ports[--left]);
+        sin->sin_addr = rtc->toward_ip;
+        if (tailrtc_normalize_peer_addr(rtc, &raw, &dest, &dest_len) == 0) {
+            (void)tailrtc_sendto(rtc->sock, packet, sizeof(packet), 0, (const struct sockaddr *)&dest, dest_len);
+        }
     }
-#endif
+    set_ttl(rtc, 128);
+    atomic_store_explicit(&rtc->toward_left, left, memory_order_release);
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+}
+
+int tailrtc_open_toward(tailrtc_t *rtc, const char *offer_sdp)
+{
+    const char *p = offer_sdp ? strstr(offer_sdp, "a=x-ports:") : NULL;
+    char ip[16];
+    struct in_addr addr;
+    if (!rtc || !p) return 0;
+    p += 10;
+    size_t n = strcspn(p, " \r\n");
+    if (n >= sizeof(ip) || p[n] != ' ') return 0;
+    memcpy(ip, p, n);
+    ip[n] = 0;
+    if (inet_pton(AF_INET, ip, &addr) != 1) return 0;
+    p += n;
+    int count = 0;
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    do {
+        char *end;
+        long first = strtol(p + 1, &end, 10);
+        long last = *end == '-' ? strtol(end + 1, &end, 10) : first;
+        for (long port = first; port > 0 && port <= last && port <= 65535 && count < TAILRTC_MAX_TOWARD; port++) {
+            rtc->toward_ports[count++] = (uint16_t)port;
+        }
+        p = end;
+    } while (*p == ',');
+    rtc->toward_ip = addr;
+    atomic_store_explicit(&rtc->toward_left, count, memory_order_release);
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    return count;
 }
 
 static int parse_binding_response(const uint8_t *pkt, size_t n, const uint8_t tx_id[12],

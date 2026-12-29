@@ -28,17 +28,25 @@ struct Rtc {
     // detour() is for a network where the server does not answer over UDP: it finds another way for
     // the engine's port, open while the result lives, and gives the SDP line for it.
     using Detour = std::function<std::shared_ptr<void>(uint16_t enginePort, std::string& candidate)>;
-    void setStunServer(std::string ip, uint16_t port, uint16_t altPort, Detour detour) {
+    // openPort() asks the router to let the engine's port in. The answer may take a moment.
+    struct PublicPort {
+        virtual ~PublicPort() = default;
+        virtual std::string candidate(int waitMs) = 0; // The SDP line for it, or nothing.
+    };
+    using OpenPort = std::function<std::unique_ptr<PublicPort>(uint16_t enginePort, const std::string& publicIp, uint16_t publicPort)>;
+    void setStunServer(std::string ip, uint16_t port, uint16_t altPort, Detour detour, OpenPort openPort) {
         stunIp_ = std::move(ip);
         stunPort_ = port;
         stunAltPort_ = altPort;
         detour_ = std::move(detour);
+        openPort_ = std::move(openPort);
     }
 private:
     friend class Session;
     std::string stunIp_;
     uint16_t stunPort_ = 0, stunAltPort_ = 0;
     Detour detour_;
+    OpenPort openPort_;
     std::atomic_bool hevc_{false};
     std::atomic_bool probeStarted_{false};
     std::thread probeThread_;
@@ -118,6 +126,7 @@ private:
     std::string publicCandidates_; // SDP lines with this side's public address, for every answer.
     std::string detourCandidate_;
     std::shared_ptr<void> detour_;
+    std::unique_ptr<Rtc::PublicPort> publicPort_;
     std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};

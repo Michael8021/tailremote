@@ -278,6 +278,9 @@ bool Session::findPublicAddress(int timeoutMs) {
         return start + std::string(found.ip) + " " + std::to_string(port) + " typ srflx raddr 0.0.0.0 rport 0\r\n";
     };
     publicCandidates_ = line("a=candidate:99 1 udp 1694498815 ", found.port);
+    if (!publicPort_ && rtc_.openPort_) {
+        publicPort_ = rtc_.openPort_(tailrtc_local_port(transport_), found.ip, found.port);
+    }
     // Two ports tell the viewer that this network gives every destination another one.
     if (found.alt_port != found.port) publicCandidates_ += line("a=candidate:98 1 udp 1694498559 ", found.alt_port);
     return true;
@@ -386,7 +389,11 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
 
     answerBuf.resize(std::strlen(answerBuf.c_str()));
     const auto at = answerBuf.find("a=end-of-candidates");
-    if (at != std::string::npos) answerBuf.insert(at, publicCandidates_ + detourCandidate_);
+    if (at != std::string::npos) {
+        answerBuf.insert(at, publicCandidates_ + (publicPort_ ? publicPort_->candidate(300) : std::string()) + detourCandidate_);
+    }
+    // For a viewer whose network changes ports: it says which ones it may come from.
+    tailrtc_open_toward(transport_, offer.c_str());
     sdpOut = std::move(answerBuf);
     return true;
 }

@@ -33,8 +33,8 @@ jobs:
           cmake -S tailrtc -B out/rtc -DTAILRTC_CRYPTO_BACKEND=openssl -DCMAKE_BUILD_TYPE=Release
           cmake --build out/rtc -j4
           ctest --test-dir out/rtc --output-on-failure -j4
-          cc -O2 -Itailrtc/include assist/devhost/engine/enginehost.c out/rtc/libtailrtc.a -lssl -lcrypto -lpthread -lm -o out/enginehost
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          cc -O2 -Itailrtc/include -Iwindows/assist assist/devhost/engine/enginehost.c windows/assist/RouterPort.c out/rtc/libtailrtc.a -lssl -lcrypto -lpthread -lm -o out/enginehost
+          sudo apt-get install -y --no-install-recommends ffmpeg nftables miniupnpd-iptables
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=60 -t 5 -c:v libx264 -preset veryfast -bf 0 -g 300 \
             -x264-params aud=1:repeat-headers=1 -b:v 3M -f h264 out/v.h264
           cd assist/e2e && npm install --no-audit --no-fund && npx playwright install --with-deps chromium-headless-shell
@@ -74,7 +74,7 @@ jobs:
           $env:ESBUILD_PATH = Get-ChildItem (npm root -g).Trim() -Recurse -Filter esbuild.exe | Select-Object -First 1 -ExpandProperty FullName
           ./windows/release.ps1 -Version $env:VERSION -Cache "$env:RUNNER_TEMP\build" -SkipBuild
           ./windows/portable.ps1 -Zip (Get-Item dist/*-windows-x64.zip).FullName -Out dist/TailRemote.exe
-      - name: Verify portable LAN firewall scope, repeat and folder move
+      - name: Verify portable firewall rule, repeat and folder move
         shell: pwsh
         run: ./assist/e2e/firewall.ps1 -Exe dist/TailRemote.exe
       # Artifacts of a public repository are public, and the installer names the relay.

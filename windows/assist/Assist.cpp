@@ -1,4 +1,5 @@
 #include "AssistDetour.h"
+#include "AssistRouter.h"
 #include "AssistTunnel.h"
 #include "Assist.h"
 #include "Host.h"
@@ -80,6 +81,10 @@ public:
                 auto detour = Detour::open(server, key, enginePort);
                 if (detour) candidate = detour->candidate();
                 return detour;
+            };
+            const auto router = RouterSearch::start(assist.stunIp);
+            assist.openPort = [router](uint16_t enginePort, const std::string& publicIp, uint16_t publicPort) {
+                return std::make_unique<RouterPort>(router, enginePort, publicIp, publicPort);
             };
             assist.listening = ready;
             assist.sessionsChanged = sessions;

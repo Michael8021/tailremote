@@ -1,7 +1,9 @@
 /* Test peer: answers SDP offers with the real TailRTC engine and streams a looped H.264 file.
  * usage: enginehost <stun-ip> <stun-port> <stun-alt-port> <host-ip> <file.h264> <fps>
+ * With TR_GATEWAY set, it asks that router to open its port.
  * Each offer on stdin and each answer on stdout ends with a NUL. Later offers restart ICE. */
 #include "tailrtc.h"
+#include "RouterPort.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +27,7 @@ static uint64_t now_us(void) {
 }
 static tailrtc_t *rtc;
 static const char *ips[1];
-static char public_lines[320];
+static char public_lines[480];
 static char **args;
 static char offer[65536], answer[32768];
 static int read_offer(void) {
@@ -43,6 +45,18 @@ static void find_public_address(int timeout_ms) {
     if (a.alt_port != a.port)
         snprintf(public_lines + n, sizeof(public_lines) - (size_t)n, "a=candidate:98 1 udp 1694498559 %s %u typ srflx raddr 0.0.0.0 rport 0\r\n", a.ip, a.alt_port);
 }
+/* AssistRouter.cpp does this in the app. */
+static void open_router_port(void) {
+    tr_router_t r;
+    tailrtc_public_addr_t a;
+    const char *gateway = getenv("TR_GATEWAY");
+    if (!gateway || tailrtc_gather_srflx(rtc, args[1], (uint16_t)atoi(args[2]), 0, 1000, &a) != 0) return;
+    int rc = tr_router_find(gateway, &r);
+    if (rc == 0) rc = strcmp(r.external_ip, a.ip) == 0 ? tr_router_open_port(&r, tailrtc_local_port(rtc), a.port, 600) : -2;
+    fprintf(stderr, "router port %d\n", rc);
+    size_t n = strlen(public_lines);
+    if (rc == 0) snprintf(public_lines + n, sizeof(public_lines) - n, "a=candidate:96 1 udp 1694499071 %s %u typ host generation 0\r\n", a.ip, a.port);
+}
 static void print_answer(void) {
     char *eoc = strstr(answer, "a=end-of-candidates");
     if (eoc) printf("%.*s%s%s", (int)(eoc - answer), answer, public_lines, eoc);
@@ -56,6 +70,7 @@ static void *later_offers(void *u) {
         int rc = tailrtc_renegotiate_offer(rtc, offer, ips, 1, answer, sizeof(answer));
         fprintf(stderr, "ice restart %d\n", rc);
         if (rc != 0) answer[0] = 0;
+        fprintf(stderr, "opening toward %d ports\n", tailrtc_open_toward(rtc, offer));
         print_answer();
     }
     return u;
@@ -73,6 +88,7 @@ int main(int argc, char **argv) {
     rtc = tailrtc_create(&cfg);
     if (!rtc) return 3;
     find_public_address(1500);
+    open_router_port();
     ips[0] = argv[4];
     if (tailrtc_handle_offer(rtc, offer, ips, 1, answer, sizeof(answer)) != 0) return 4;
     print_answer();

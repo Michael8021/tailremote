@@ -3,6 +3,7 @@
 #   nat.sh <relay> <devhost> <enginehost> <h264> <chromium>
 # Each case has a viewer and a host behind a router of their own, and the relay between them.
 #   cone: an ordinary home router    strict: gives every destination another port    noudp: drops UDP
+#   counting: like strict, but the ports follow each other    upnp: cone that opens ports when asked
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 relay=$1 devhost=$2 engine=$3 video=$4 chromium=$5
@@ -26,13 +27,34 @@ side() { # side <name> <kind> <public net prefix> <offset>
   ip -n "$n-nat" route add default via "$gateway"
   ip -n "$n" route add default via 10.0.0.1
   ip netns exec "$n-nat" sysctl -qw net.ipv4.ip_forward=1
-  local random=
+  # The UPnP daemon knows only the older kind of table.
+  local random= iptables=iptables
+  [ "$kind" != upnp ] || iptables=iptables-legacy
   [ "$kind" != strict ] || random=--random-fully
+  if [ "$kind" = counting ]; then
+    local ports
+    ports=$(for p in $(seq 0 899); do printf '%d : %d, ' "$p" $((3000 + p)); done)
+    printf 'table ip count {\n chain out {\n  type nat hook postrouting priority 90;\n  oifname "wan" ip protocol udp snat to %s : numgen inc mod 900 map { %s }\n }\n}\n' \
+      "$address" "${ports%, }" | ip netns exec "$n-nat" nft -f -
+  fi
   # shellcheck disable=SC2086
-  ip netns exec "$n-nat" iptables -t nat -A POSTROUTING -o wan -j MASQUERADE $random
+  ip netns exec "$n-nat" "$iptables" -t nat -A POSTROUTING -o wan -j MASQUERADE $random
+  if [ "$kind" = upnp ]; then
+    printf 'ext_ifname=wan\nlistening_ip=lan\nenable_natpmp=no\nenable_upnp=yes\nsecure_mode=yes\nport=5000\nuuid=00000000-0000-0000-0000-000000000000\nallow 1024-65535 10.0.0.0/24 1024-65535\n' >"$work/$n.conf"
+    ip -n "$n-nat" route add 239.0.0.0/8 dev lan
+    ip -n "$n" route add 239.0.0.0/8 dev eth0
+    ip netns exec "$n-nat" "$iptables" -t nat -N MINIUPNPD
+    ip netns exec "$n-nat" "$iptables" -t nat -A PREROUTING -i wan -j MINIUPNPD
+    ip netns exec "$n-nat" "$iptables" -N MINIUPNPD
+    ip netns exec "$n-nat" "$iptables" -A FORWARD -i wan ! -o wan -j MINIUPNPD
+    ip netns exec "$n-nat" "$iptables" -t nat -N MINIUPNPD-POSTROUTING
+    # In a subshell of its own, or "wait" below would wait for it as well.
+    (ip netns exec "$n-nat" miniupnpd -d -f "$work/$n.conf" >"$work/$n-upnp.log" 2>&1 &)
+  fi
   [ "$kind" != noudp ] || ip netns exec "$n-nat" iptables -A FORWARD -p udp -j DROP
 }
 
+modprobe -a iptable_nat iptable_filter
 ip link add assist0 type dummy
 ip addr add "$public/32" dev assist0
 ip link set assist0 up
@@ -44,7 +66,7 @@ iptables -I FORWARD -m ttl --ttl-lt 10 -j DROP
 run() { # run <number> <viewer kind> <host kind> <expected path>
   local i=$1 v=v$1 h=h$1
   printf '#!/bin/sh\nexec ip netns exec %s "%s" "$@"\n' "$v" "$chromium" >"$work/$v"
-  printf '#!/bin/sh\nexec ip netns exec %s "%s" "$@"\n' "$h" "$devhost" >"$work/$h"
+  printf '#!/bin/sh\nexec ip netns exec %s env TR_GATEWAY=10.0.0.1 "%s" "$@"\n' "$h" "$devhost" >"$work/$h"
   chmod +x "$work/$v" "$work/$h"
   node "$here/assist.mjs" --relay "$relay" --host "$work/$h" --engine "$engine" --video "$video" --port $((18790 + i * 200)) \
     --public "$public" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" >"$work/$i.log" 2>&1 &&
@@ -55,7 +77,7 @@ n=0 failed=0
 declare -a names
 check() {
   side "v$n" "$1" 198.51.100 $((n * 4))
-  side "h$n" "$2" 192.0.2 $((n * 4))
+  side "h$n" "$2" 11.0.2 $((n * 4)) # Not a documentation address: the UPnP daemon refuses those.
   names[n]="viewer $1, host $2: $3"
   run "$n" "$@" &
   n=$((n + 1))
@@ -65,6 +87,8 @@ check() {
 check cone cone 'direct'
 check cone strict 'peer-relay · their network allows no direct path'
 check strict cone 'peer-relay · your network or proxy allows no direct path'
+check strict upnp 'direct'
+check counting cone 'direct'
 check cone noudp 'peer-relay · UDP blocked on their network'
 check noudp cone 'peer-relay · UDP blocked on your network'
 check noudp noudp 'peer-relay · UDP blocked on your network'
@@ -77,6 +101,7 @@ for i in "${!names[@]}"; do
     failed=1
     echo "FAIL ${names[i]}"
     cat "$work/$i.log"
+    tail -n 20 "$work/h$i-upnp.log" 2>/dev/null || true
   fi
 done
 exit $failed

@@ -342,7 +342,7 @@ static void sendAssist(const char *action) {
         const bool start = std::string_view(action) == "start";
         if (start && starting.exchange(true)) return;
         if (start) {
-            static const bool checked = tv::serviceManaged() || tv::ensureAssistLanRule(true);
+            static const bool checked = tv::serviceManaged() || tv::ensureAssistRule(true);
             (void)checked;
             if (!IsWindow(owner)) {
                 starting = false;

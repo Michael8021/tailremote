@@ -134,6 +134,9 @@ static void disable_udp_connreset(tailrtc_sock_t fd)
     DWORD bytes = 0;
     (void)WSAIoctl(fd, SIO_UDP_CONNRESET, &new_behavior, sizeof(new_behavior),
                    NULL, 0, &bytes, NULL, NULL);
+    /* The same for packets that expire on the way, as those of ice_srflx.c are meant to. */
+    (void)WSAIoctl(fd, _WSAIOW(IOC_VENDOR, 15) /* SIO_UDP_NETRESET */, &new_behavior, sizeof(new_behavior),
+                   NULL, 0, &bytes, NULL, NULL);
 #else
     (void)fd;
 #endif

@@ -764,6 +764,7 @@ static void *io_thread_main(void *arg)
         tx_backpressure = tailrtc_drain_tx_slab(rtc);
 
         tailrtc_srflx_tick(rtc, now);
+        tailrtc_toward_tick(rtc);
         int ice_up = atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed);
         uint64_t stun_interval = !ice_up ? 50ULL :
             (has_unverified_pending_peer(rtc) ? 250ULL : 5000ULL);

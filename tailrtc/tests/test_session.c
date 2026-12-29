@@ -520,6 +520,21 @@ static void run_nat_punch_scenario(void)
     tailrtc_punch_ttl(rtc, 6000, 1);
     CHECK(socket_ttl(rtc) >= 64);
     CHECK(!tailrtc_punch_active(rtc, 60000));
+
+    /* Ports to open toward, as the viewer lists them; nonsense is ignored and the number is bounded. */
+    CHECK(tailrtc_open_toward(rtc, "v=0\r\na=mid:0\r\n") == 0);
+    CHECK(tailrtc_open_toward(rtc, "v=0\r\na=x-ports:nowhere 5-9\r\n") == 0);
+    CHECK(tailrtc_open_toward(rtc, "a=x-ports:127.0.0.1 -4,9-5,0-0,99999\r\n") == 0);
+    CHECK(tailrtc_open_toward(rtc, "a=x-ports:127.0.0.1 1-65535\r\n") == TAILRTC_MAX_TOWARD);
+    uint16_t port = 0;
+    tailrtc_sock_t near_sock = make_loopback_udp_sock(&port);
+    char line[80];
+    snprintf(line, sizeof(line), "v=0\r\na=x-ports:127.0.0.1 7,%u-%u\r\na=end\r\n", (unsigned)port, (unsigned)port);
+    CHECK(tailrtc_open_toward(rtc, line) == 2);
+    tailrtc_toward_tick(rtc);
+    CHECK(test_poll_read(near_sock, 1000));
+    CHECK(!atomic_load(&rtc->toward_left) && socket_ttl(rtc) >= 64);
+    tailrtc_sock_close(near_sock);
     tailrtc_destroy(rtc);
 }
 

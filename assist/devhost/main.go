@@ -78,6 +78,11 @@ func main() {
 	var engineOut *bufio.Reader
 	var key, detourLine string
 	exchange := func(offer string) (string, error) {
+		for _, line := range strings.Split(offer, "\n") {
+			if strings.HasPrefix(line, "a=candidate") || strings.HasPrefix(line, "a=x-ports") {
+				log.Print("viewer ", strings.TrimSpace(line))
+			}
+		}
 		if _, err := io.WriteString(engineIn, offer+"\x00"); err != nil {
 			return "", err
 		}
@@ -113,11 +118,6 @@ func main() {
 			http.Error(w, "bad", 400)
 			return
 		}
-		for _, line := range strings.Split(in.SDP, "\n") {
-			if strings.HasPrefix(line, "a=candidate") {
-				log.Print("viewer ", strings.TrimSpace(line))
-			}
-		}
 		cmd := exec.Command(*engine, *stunIP, *stunPort, *stunAlt, *hostIP, *video, "60")
 		cmd.Stderr = os.Stderr
 		stdin, inErr := cmd.StdinPipe()
@@ -143,7 +143,9 @@ func main() {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			log.Print(r.Method, " ", r.URL.Path)
+			if !strings.HasSuffix(r.URL.Path, "/stats") {
+				log.Print(r.Method, " ", r.URL.Path)
+			}
 			h.ServeHTTP(w, r)
 		}))
 	}()

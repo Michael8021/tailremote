@@ -189,6 +189,13 @@ int tailrtc_gather_srflx(tailrtc_t *rtc, const char *stun_ip4, uint16_t stun_por
                          int timeout_ms, tailrtc_public_addr_t *out);
 
 /*
+ * For a peer whose NAT gives every destination another port: opens this side's NAT and firewall
+ * toward the ports it may come from, listed in its offer as "a=x-ports:<ip> <first>-<last>[,...]".
+ * The packets that do so expire on the way. Returns the number of ports.
+ */
+int tailrtc_open_toward(tailrtc_t *rtc, const char *offer_sdp);
+
+/*
  * Returns the bound local UDP port (host byte order), or 0 if invalid.
  */
 uint16_t tailrtc_local_port(const tailrtc_t *rtc);

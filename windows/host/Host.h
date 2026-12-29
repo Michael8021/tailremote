@@ -1,8 +1,8 @@
 #pragma once
 #include <atomic>
 #include <functional>
-#include <memory>
 #include <string>
+#include "rtc/Session.h"
 namespace tv {
 // Remote assist: one loopback-only Direct listener with a given token, nothing persisted.
 struct AssistOptions {
@@ -10,7 +10,8 @@ struct AssistOptions {
     std::string stunIp;
     uint16_t stunPort = 0;
     uint16_t stunAltPort = 0;
-    std::function<std::shared_ptr<void>(uint16_t enginePort, std::string& candidate)> detour; // See Rtc.
+    Rtc::Detour detour;
+    Rtc::OpenPort openPort;
     std::function<void(int)> listening;
     std::function<void(bool)> sessionsChanged;
 };

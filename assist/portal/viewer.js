@@ -14,8 +14,9 @@
   // first track's are used, and the host may be given ones that nobody listens on.
   const configuration = (servers) => ({ iceServers: servers, iceTransportPolicy: relayOnly ? 'relay' : 'all', bundlePolicy: 'max-bundle' });
 
-  const gathered = (pc, enough) => new Promise((resolve) => {
-    if (pc.iceGatheringState === 'complete') return resolve();
+  // restarted: the state still says "complete" of the last time, so only the events count.
+  const gathered = (pc, enough, restarted = false) => new Promise((resolve) => {
+    if (!restarted && pc.iceGatheringState === 'complete') return resolve();
     const seen = new Set();
     const done = () => {
       clearTimeout(timer);
@@ -26,7 +27,7 @@
       if (candidate) seen.add(candidate.type);
       if (!candidate || enough(seen)) done();
     };
-    const timer = setTimeout(done, 4000);
+    const timer = setTimeout(done, restarted ? 1500 : 4000);
     pc.addEventListener('icecandidate', check);
   });
 
@@ -80,6 +81,24 @@
     return ' · ' + reasons[mine === 0 ? 'udp' : theirs === 0 ? 'hostUdp' : mine > 1 ? 'strict' : theirs > 1 ? 'hostStrict' : 'none'];
   }
 
+  // A network that gives every destination another port may count them up. The last ones it gave
+  // out then tell which one the other computer will see, and that one lets a few hundred in.
+  let lastPorts = new Map();
+  async function givenPorts(pc, known = new Set()) {
+    return [...(await pc.getStats()).values()].filter((s) => s.type === 'local-candidate' && s.candidateType === 'srflx' && !known.has(s.id));
+  }
+  function nextPorts(given) {
+    if (new Set(given.map((s) => s.address + ' ' + s.port)).size < 2) return '';
+    const counted = given.filter((s) => {
+      const step = s.port - (lastPorts.get(s.url) ?? Infinity);
+      return step > 0 && step < 2000;
+    });
+    for (const s of given) lastPorts.set(s.url, s.port);
+    const near = counted.filter((s) => s.address === counted[0].address);
+    const span = Math.floor(512 / near.length);
+    return near.length ? `a=x-ports:${near[0].address} ` + near.map((s) => `${s.port + 1}-${Math.min(s.port + span, 65535)}`).join() + '\r\n' : '';
+  }
+
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const response = await nativeFetch(input, init);
@@ -104,15 +123,19 @@
   // until a direct path works, and nothing changes if none does.
   async function findDirect({ pc, id }) {
     if (await isRelayed(pc) !== true || pc.signalingState !== 'stable') return;
+    const before = await givenPorts(pc);
+    if (!lastPorts.size) lastPorts = new Map(before.map((s) => [s.url, s.port]));
     pc.setConfiguration(configuration(ofScheme('stun:')));
     const offer = await Native.prototype.createOffer.call(pc, { iceRestart: true });
+    const addresses = gathered(pc, () => false, true);
     await Native.prototype.setLocalDescription.call(pc, offer);
     try {
-      await gathered(pc, (seen) => seen.has('srflx'));
+      await addresses;
+      const ports = nextPorts(await givenPorts(pc, new Set(before.map((s) => s.id))));
       const response = await nativeFetch('/api/sessions/' + encodeURIComponent(id) + '/audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sdp: pc.localDescription.sdp }),
+        body: JSON.stringify({ sdp: pc.localDescription.sdp + ports }),
       });
       if (!response.ok) throw new Error('refused');
       await pc.setRemoteDescription({ type: 'answer', sdp: (await response.json()).sdp });

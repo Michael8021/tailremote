@@ -159,7 +159,7 @@ try {
   }
   if (opt.expect) {
     let seen;
-    await until(async () => (seen = await pathShown()) === opt.expect, `path "${opt.expect}"`, 25000).catch((e) => { throw new Error(`${e.message}, last seen "${seen}"`); });
+    await until(async () => (seen = await pathShown()) === opt.expect, `path "${opt.expect}"`, 45000).catch((e) => { throw new Error(`${e.message}, last seen "${seen}"`); });
   }
   if (opt['find-direct']) {
     assert(await pathShown() === 'peer-relay', 'did not start on the relay');
@@ -246,7 +246,7 @@ try {
 } catch (error) {
   console.error('FAIL', error.message);
   if (windows) try { console.error('panel', ui('names')), shot('failure'); } catch {}
-  console.error('host', host?.log.slice(-3000), '\nrelay', relay?.log.slice(-1500), '\nurl', page?.url());
+  console.error('host', host?.log.slice(-6000), '\nrelay', relay?.log.slice(-1500), '\nurl', page?.url());
   if (opt.shots && page) { mkdirSync(opt.shots, { recursive: true }); await page.screenshot({ path: join(opt.shots, 'failure.png') }).catch(() => {}); }
   process.exitCode = 1;
 } finally {

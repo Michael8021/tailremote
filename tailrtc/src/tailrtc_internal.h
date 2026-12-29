@@ -78,6 +78,7 @@ uint32_t tailrtc_slab_used(const tailrtc_slab_t *slab);
 
 /* ---- SDP Parser & Answer Generator ---- */
 #define TAILRTC_MAX_CANDIDATES 16
+#define TAILRTC_MAX_TOWARD 512
 #define TAILRTC_MAX_MSECTIONS 8
 
 typedef enum {
@@ -566,6 +567,11 @@ struct tailrtc_s {
         size_t candidate_count;
     } ice_restart;
 
+    /* Ports still to be opened toward (ice_srflx.c), under restart_lock. */
+    _Atomic int toward_left;
+    struct in_addr toward_ip;
+    uint16_t toward_ports[TAILRTC_MAX_TOWARD];
+
     /* A question to the STUN server (ice_srflx.c), under restart_lock. */
     _Atomic int srflx_active;
     struct {
@@ -715,6 +721,7 @@ uint64_t tailrtc_now_unix_us(void);
 
 /* ice_srflx.c: opens the path to the peer behind another NAT; returns 1 while more is due. */
 int tailrtc_punch_active(tailrtc_t *rtc, uint64_t now_ms);
+void tailrtc_toward_tick(tailrtc_t *rtc);
 void tailrtc_srflx_tick(tailrtc_t *rtc, uint64_t now_ms);
 int tailrtc_srflx_input(tailrtc_t *rtc, const uint8_t *pkt, size_t n); /* 1: the packet was the answer. */
 void tailrtc_punch_ttl(tailrtc_t *rtc, uint64_t now_ms, int begin);
