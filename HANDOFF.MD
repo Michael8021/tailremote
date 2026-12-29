@@ -162,7 +162,7 @@ node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost
 
 - 已上线，用户从公司网络连接并传过文件，也在清空过的 Windows 上从第一次打开测到远程控制，确认没问题。真机（RX 5700）验证过：出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
 - 真机实测（同城直连）：传文件约 10 MB/s，走 VPS 是 2.8 MB/s；下载 200 MB 时画面没有一次卡顿，延迟只多 10 ms，被控端 CPU 约占一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
-- 动态密码、新网页、下载图解、代理提示、去掉闪烁：代码和 CI 已完成，等用户同意后上线。这次换了启动参数（`-password-file` 改成 `-login-key-file`），已装好的服务器要先放好 `login.key`、改 systemd 配置，再 `update`；`update` 自动退回或手动 `rollback` 到旧 relay 时，要把 systemd 配置一起改回去，否则旧程序不认识新参数、起不来。
+- 动态密码、新网页、下载图解、代理提示、去掉闪烁：已上线，公网上验证过登录和下载，还没有和真实 Windows 连过。这次换了启动参数（`-password-file` 改成 `-login-key-file`），已装好的服务器要先放好 `login.key`、改 systemd 配置，再 `update`；`update` 自动退回或手动 `rollback` 到旧 relay 时，要把 systemd 配置一起改回去，否则旧程序不认识新参数、起不来。
 - 没测过：`deploy.sh install` 用真实域名签证书。
 - 原因未查明：真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
 - 没买代码签名证书（用户决定），所以下载后双击会有 SmartScreen 提示。
