@@ -12,10 +12,11 @@
 | `assist/portal` | 协助网页；`viewer.js` 由 relay 注入官方网页，给 WebRTC 加上 TURN |
 | `windows/assist` | 协助控制器（`Assist.cpp`，在 host 进程里）、隧道、协助文案 |
 | `windows/panel` | 主界面多一个“远程协助”标签，沿用原卡片样式；只通过本机 `/api/assist` 和 host 通信 |
-| `tailrtc/src/ice_srflx.c` | 用媒体 socket 查询公网地址 |
+| `assist/relay/detour.go`、`windows/assist/AssistDetour.cpp` | 对方网络封 UDP 时，媒体改走 WebSocket |
+| `tailrtc/src/ice_srflx.c` | 用媒体 socket 查询公网地址，会话中也能重查 |
 | `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端 |
 
-对上游文件的改动只有：`tailrtc` 的 CMake、头文件、`tailrtc.c`、`tailrtc_transport.c`，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderFrame.cpp`、`media/EncoderSelection.cpp/h`、`HostSessionRoutes.cpp`、`panel/*`。`web/` 不改。
+对上游文件的改动只有：`tailrtc` 的 CMake、头文件、`tailrtc.c`、`tailrtc_transport.c`，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderFrame.cpp`、`media/EncoderSelection.cpp/h`、`HostSessionRoutes.cpp`、`panel/*`。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
 
 ## 分支
 
@@ -55,11 +56,16 @@
 - 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。关掉代理后最多约 15 秒会自动切到直连。
 - 走中转时自动找直连：`viewer.js` 每 15 秒做一次不带中转的 ICE restart，引擎保留旧路径和旧凭据，新路径通了才切。找不到时画面不受影响，也不占用 TURN。host 在 `/api/offer` 的回答里带 `iceRestart: true` 才会这样做，旧版 exe 不受影响。重协商借用原版的 `/api/sessions/{id}/audio`。端到端测试用 `--find-direct`，需要本机环境可以打洞，不要用改写首个 offer 的地址来模拟“只有中转”，那样中转也不通。
 - 跨网打洞不能让对方电脑先把包发到控制端的 NAT：很多 NAT（移动网络实测如此）收到没发过包的对端来包后，会给控制端换一个外网端口，之前报的地址就失效，只能走中转。引擎前 4 秒的探测只用 TTL 4，刚好打开自己这边的 NAT；之后恢复正常 TTL。中转先连上也要继续探测直连地址（共 12 秒），否则切不过去。同一局域网和本机测试发现不了这个问题，改 ICE 后要真的跨网测。
+- 对方网络封 UDP 时，直连和 TURN 都用不了，因为 host 端只会发 UDP。STUN 1.5 秒没回应，host 就用连接密钥再开一条 WebSocket（同一个 `/assist/agent` 地址，首条消息 `type: media`），relay 分给它一个 UDP 端口，写进回答里当优先级最低的 `typ relay` 候选。每个数据报前面有 1 字节对端编号，两端实现要一起改：`detour.go`、`AssistDetour.cpp`、`devhost/detour.go`。本机引擎只看到回环地址，不用改引擎。
+- 控制端也没有 UDP 时，TURN 要能把包发给 relay 自己的公网 IP。权限检查只看得到 IP，看不到端口，所以在 `relayConn.WriteTo` 里再按端口放行，只准发给这种 host 端口。不要放宽这里，否则又成了访问 VPS 内部服务的跳板。
+- STUN 有两个端口（3478 和 30140，后者写死在 exe 里）。两次查到的外网端口不同，说明这一侧的网络每连一个地址就换端口，基本打不通。host 把两个地址都写进回答，`viewer.js` 靠候选的数量判断原因：没有是 UDP 被封，两个是限制直连。
+- 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
+- 画面不动时每 250 毫秒才发一帧，静止时看到约 4–5 fps 是正常的。比较帧率前先确认桌面上有没有东西在动。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - `viewer.js` 必须用 `bundlePolicy: 'max-bundle'`。否则浏览器给每条轨道各收集一组地址，实际只用第一组，而 offer 一凑齐就发，可能只带上没人用的端口，要等 15 秒重连才通。
 - 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
 - 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
-- 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后是否删掉还没确认。这是原版代码，fork 没改过。
+- 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后文件确实会被删掉，只剩一个空文件夹。这是原版代码，fork 没改过。
 - 单 exe 没有卸载程序，用户同意后加的防火墙规则 `TailRemote Assist (Private LAN UDP)` 在删掉 exe 后仍会留着。它只对那个路径的 exe、专用网络和本地子网生效，风险很小。退出时自动删要每次多弹一次管理员确认，所以没做。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
 
@@ -76,7 +82,7 @@ node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost
 
 - relay 已部署到自己的服务器并通过公网实测（直连和强制 TURN 都是 60 fps、零丢包）。部署细节、回退和登录信息在服务器自己的私有运维目录，不写在这里。
 - Windows 版已用 MSVC 编译，单元测试和界面测试通过，安装包约 550 KB。端到端结果看 `assist` 分支最新一次 Actions。
-- 真实 Windows 电脑已验证出码、连接、出画面、键鼠输入和结束。卸载原版后，免安装版没有匹配的 UDP 入站规则，六位码协助走 TURN。保持 Tailscale 关闭、代理配置不变，仅给当前 exe 添加限专用网络和本地子网的 UDP 入站规则，重新连接后用户确认显示 Direct。此对照仅验证同一局域网，真实异地打洞仍未验证。
+- 真实 Windows 电脑已验证出码、连接、出画面、键鼠输入和结束。卸载原版后，免安装版没有匹配的 UDP 入站规则，六位码协助走 TURN。保持 Tailscale 关闭、代理配置不变，仅给当前 exe 添加限专用网络和本地子网的 UDP 入站规则，重新连接后用户确认显示 Direct。此对照仅验证同一局域网，异地打洞后来已用移动网络实测通过。
 - 单 exe、报码即连、关网页即断和 AMD 带宽修复已上线，并在真机（RX 5700）用正式链接测过两次连接：直连，静止约 0，只动鼠标 0.16 Mbps，关网页 0.25 秒后失去访问，出画面 3–4 秒（经美国 VPS 握手）。未测：异地直连、从浏览器下载后双击时的 SmartScreen 提示。
 - 首帧偶尔要 20 多秒（真机约一半概率）已定位并修复，见“坑”里的 max-bundle；修复后对线上 relay 连测 6 轮都一次连通。真机还没用修复后的网页复测。
 - 真机重连时出现过一次 `/api/offer` 404，原因未查明。
