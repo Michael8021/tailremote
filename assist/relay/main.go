@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,8 +26,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -51,15 +48,15 @@ type viewer struct {
 }
 
 type config struct {
-	origin       string
-	publicIP     string
-	turnHost     string
-	turnPort     int
-	stunAltPort  int
-	webDir       string
-	portalDir    string
-	passwordHash []byte
-	relayOnly    bool
+	origin      string
+	publicIP    string
+	turnHost    string
+	turnPort    int
+	stunAltPort int
+	webDir      string
+	portalDir   string
+	loginKey    []byte
+	relayOnly   bool
 }
 
 type server struct {
@@ -67,6 +64,7 @@ type server struct {
 	host       string
 	hub        *hub
 	viewers    map[string]*viewer // By SHA-256 of the cookie. Guarded by hub.mu.
+	totp       *totp
 	loginLimit *limiter
 	loginAll   *limiter
 	codeLimit  *limiter
@@ -81,8 +79,10 @@ func newServer(cfg config) (*server, error) {
 	}
 	s := &server{
 		cfg: cfg, host: u.Host, hub: newHub(), viewers: map[string]*viewer{},
-		loginLimit: newLimiter(5, time.Minute),
-		loginAll:   newLimiter(30, time.Minute),
+		totp: &totp{key: cfg.loginKey},
+		// Three of a million codes are right at any time, so guessing has to stay slow, from everywhere together.
+		loginLimit: newLimiter(10, 15*time.Minute),
+		loginAll:   newLimiter(60, time.Hour),
 		codeLimit:  newLimiter(10, time.Minute),
 		agentLimit: newLimiter(20, time.Minute),
 	}
@@ -254,14 +254,14 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var body struct{ Password, Code, Page string }
+	var body struct{ Code, Page string }
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
 		fail(w, http.StatusBadRequest, "request")
 		return
 	}
 	switch name {
 	case "login":
-		s.login(w, r, body.Password)
+		s.login(w, r, body.Code)
 	case "connect":
 		s.connect(w, r, body.Code)
 	case "leave":
@@ -316,18 +316,21 @@ func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *server) login(w http.ResponseWriter, r *http.Request, password string) {
+func (s *server) login(w http.ResponseWriter, r *http.Request, code string) {
 	if !s.loginLimit.allow(s.clientIP(r)) || !s.loginAll.allow("") {
 		fail(w, http.StatusTooManyRequests, "limited")
 		return
 	}
-	if bcrypt.CompareHashAndPassword(s.cfg.passwordHash, []byte(password)) != nil {
-		fail(w, http.StatusUnauthorized, "password")
+	s.hub.mu.Lock()
+	now := s.hub.now()
+	s.hub.mu.Unlock()
+	if !s.totp.check(code, now) {
+		fail(w, http.StatusUnauthorized, "login")
 		return
 	}
 	token := randomToken()
 	s.hub.mu.Lock()
-	s.viewers[hashKey(token)] = &viewer{until: s.hub.now().Add(viewerLifetime)}
+	s.viewers[hashKey(token)] = &viewer{until: now.Add(viewerLifetime)}
 	s.hub.mu.Unlock()
 	s.setCookie(w, token)
 	writeJSON(w, http.StatusOK, struct{}{})
@@ -508,33 +511,23 @@ func main() {
 	maxPort := flag.Uint("relay-max", 49200, "last TURN relay port")
 	turnListen := flag.String("turn-listen", "0.0.0.0", "TURN bind address")
 	privatePeers := flag.Bool("allow-private-peers", false, "let TURN reach private addresses (testing)")
-	hashFile := flag.String("password-file", "", "file holding the bcrypt hash of the viewer password")
-	makeHash := flag.Bool("hash-password", false, "read a password from stdin and print its hash")
+	keyFile := flag.String("login-key-file", "", "file holding the key of the authenticator app (required)")
+	newKey := flag.Bool("new-login-key", false, "print a new key for an authenticator app")
 	flag.Parse()
 
-	if *makeHash {
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		line = strings.TrimRight(line, "\r\n")
-		if len(line) < 12 {
-			log.Fatal("use at least 12 characters")
-		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(line), 12)
-		if err != nil {
-			log.Fatal(err)
-		}
-		fmt.Println(string(hash))
+	if *newKey {
+		fmt.Println(newTOTPKey())
 		return
 	}
 	if cfg.origin == "" {
 		log.Fatal("-origin is required")
 	}
-	hash, err := os.ReadFile(*hashFile)
+	key, err := os.ReadFile(*keyFile)
 	if err != nil {
 		log.Fatal(err)
 	}
-	cfg.passwordHash = []byte(strings.TrimSpace(string(hash)))
-	if _, err := bcrypt.Cost(cfg.passwordHash); err != nil {
-		log.Fatal("password file: ", err)
+	if cfg.loginKey, err = parseTOTPKey(string(key)); err != nil {
+		log.Fatal("login key: ", err)
 	}
 	if cfg.turnHost == "" {
 		cfg.turnHost = cfg.publicIP

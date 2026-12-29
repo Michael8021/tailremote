@@ -160,12 +160,14 @@ install_server() {
 
   upload
 
-  if ! remote '[ -s "/etc/$NAME/password.hash" ]'; then
-    if [ -z "${ASSIST_PASSWORD:-}" ]; then read -rsp "Password for the web page (at least 12 characters): " ASSIST_PASSWORD; echo; fi
-    printf '%s\n' "$ASSIST_PASSWORD" | remote_with '
+  local key
+  if ! remote '[ -s "/etc/$NAME/login.key" ]'; then
+    remote '
       umask 077
-      "$NEW/relay" -hash-password > "/etc/$NAME/.new"
-      chown root:"$NAME" "/etc/$NAME/.new"; chmod 640 "/etc/$NAME/.new"; mv "/etc/$NAME/.new" "/etc/$NAME/password.hash"'
+      "$NEW/relay" -new-login-key > "/etc/$NAME/.new"
+      chown root:"$NAME" "/etc/$NAME/.new"; chmod 640 "/etc/$NAME/.new"; mv "/etc/$NAME/.new" "/etc/$NAME/login.key"'
+    key=$(remote 'cat "/etc/$NAME/login.key"')
+    echo "Key for your authenticator app (time based), to sign in with its codes: $key"
   fi
 
   # Behind a cloud provider's NAT the server does not hold its public address itself.

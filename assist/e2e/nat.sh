@@ -3,12 +3,13 @@
 #   nat.sh <relay> <devhost> <enginehost> <h264> <chromium>
 # Each case has a viewer and a host behind a router of their own, and the relay between them.
 #   cone: an ordinary home router    strict: gives every destination another port    noudp: drops UDP
+#   proxied: cone toward the relay, strict toward everyone else
 #   counting: like strict, but the ports follow each other    upnp: cone that opens ports when asked
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 relay=$1 devhost=$2 engine=$3 video=$4 chromium=$5
 work=$(mktemp -d)
-public=203.0.113.1
+public=203.0.113.1 other=203.0.113.2
 
 side() { # side <name> <kind> <public net prefix> <offset>
   local n=$1 kind=$2 gateway=$3.$(($4 + 1)) address=$3.$(($4 + 2))
@@ -30,7 +31,8 @@ side() { # side <name> <kind> <public net prefix> <offset>
   # The UPnP daemon knows only the older kind of table.
   local random= iptables=iptables
   [ "$kind" != upnp ] || iptables=iptables-legacy
-  [ "$kind" != strict ] || random=--random-fully
+  [ "$kind" != strict ] && [ "$kind" != proxied ] || random=--random-fully
+  [ "$kind" != proxied ] || ip netns exec "$n-nat" iptables -t nat -A POSTROUTING -o wan -d "$public" -j MASQUERADE
   if [ "$kind" = counting ]; then
     local ports
     ports=$(for p in $(seq 0 899); do printf '%d : %d, ' "$p" $((3000 + p)); done)
@@ -57,6 +59,7 @@ side() { # side <name> <kind> <public net prefix> <offset>
 modprobe -a iptable_nat iptable_filter
 ip link add assist0 type dummy
 ip addr add "$public/32" dev assist0
+ip addr add "$other/32" dev assist0
 ip link set assist0 up
 sysctl -qw net.ipv4.ip_forward=1
 iptables -I FORWARD -j ACCEPT
@@ -69,7 +72,7 @@ run() { # run <number> <viewer kind> <host kind> <expected path>
   printf '#!/bin/sh\nexec ip netns exec %s env TR_GATEWAY=10.0.0.1 "%s" "$@"\n' "$h" "$devhost" >"$work/$h"
   chmod +x "$work/$v" "$work/$h"
   node "$here/assist.mjs" --relay "$relay" --host "$work/$h" --engine "$engine" --video "$video" --port $((18790 + i * 200)) \
-    --public "$public" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" >"$work/$i.log" 2>&1 &&
+    --public "$public" --other "$other" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" >"$work/$i.log" 2>&1 &&
     touch "$work/$i.passed"
 }
 
@@ -87,6 +90,7 @@ check() {
 check cone cone 'direct'
 check cone strict 'peer-relay · their network allows no direct path'
 check strict cone 'peer-relay · your network or proxy allows no direct path'
+check proxied cone 'peer-relay · your network or proxy allows no direct path'
 check strict upnp 'direct'
 check counting cone 'direct'
 check cone noudp 'peer-relay · UDP blocked on their network'

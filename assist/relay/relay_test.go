@@ -20,10 +20,9 @@ import (
 
 	"github.com/Michael8021/tailremote/assist/internal/tunnel"
 	"github.com/coder/websocket"
-	"golang.org/x/crypto/bcrypt"
 )
 
-const testPassword = "correct horse battery"
+var testKey = []byte("12345678901234567890")
 
 type fixture struct {
 	t   *testing.T
@@ -33,17 +32,13 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	hash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
-	if err != nil {
-		t.Fatal(err)
-	}
 	web := t.TempDir()
 	if err := os.WriteFile(filepath.Join(web, "index.html"), []byte("<head><script>app</script>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewUnstartedServer(nil)
 	origin := "http://" + ts.Listener.Addr().String()
-	s, err := newServer(config{origin: origin, publicIP: "203.0.113.1", turnHost: "203.0.113.1", turnPort: 3478, webDir: web, portalDir: "../portal", passwordHash: hash})
+	s, err := newServer(config{origin: origin, publicIP: "203.0.113.1", turnHost: "203.0.113.1", turnPort: 3478, webDir: web, portalDir: "../portal", loginKey: testKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +97,14 @@ func (c *client) state() map[string]string {
 
 func (c *client) login() {
 	c.f.t.Helper()
-	if code, body := c.post("/assist/login", map[string]string{"password": testPassword}); code != 200 {
+	s := c.f.s
+	s.hub.mu.Lock()
+	period := s.hub.now().Unix() / totpPeriod
+	s.hub.mu.Unlock()
+	s.totp.mu.Lock()
+	s.totp.used = 0 // Others sign in at the same time here.
+	s.totp.mu.Unlock()
+	if code, body := c.post("/assist/login", map[string]string{"code": totpCode(testKey, period)}); code != 200 {
 		c.f.t.Fatal(code, body)
 	}
 }
@@ -237,7 +239,7 @@ func TestApprovalAndProxy(t *testing.T) {
 	if s, _, _ := c.do("GET", "/api/status", nil, ""); s != 401 {
 		t.Fatal(s)
 	}
-	if s, _ := c.post("/assist/login", map[string]string{"password": "wrong"}); s != 401 {
+	if s, _ := c.post("/assist/login", map[string]string{"code": "wrong"}); s != 401 {
 		t.Fatal(s)
 	}
 	c.login()
@@ -478,9 +480,9 @@ func TestLargeTransfersInParallel(t *testing.T) {
 func TestLimits(t *testing.T) {
 	f := newFixture(t)
 	c := f.client()
-	for i := range 6 {
-		s, _ := c.post("/assist/login", map[string]string{"password": "wrong"})
-		if (i < 5) != (s == 401) {
+	for i := range 11 {
+		s, _ := c.post("/assist/login", map[string]string{"code": "wrong"})
+		if (i < 10) != (s == 401) {
 			t.Fatal(i, s)
 		}
 	}

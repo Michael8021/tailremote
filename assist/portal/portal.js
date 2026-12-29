@@ -1,13 +1,23 @@
 const $ = (id) => document.getElementById(id);
 const views = ['login', 'connect', 'waiting', 'active'];
 const errors = {
-  password: '密码不对',
+  login: '动态密码不对，或已经用过',
   limited: '尝试太多次，请稍后再试',
   code: '连接码无效或已过期',
   denied: '对方没有允许',
   timeout: '对方没有回应',
   closed: '对方已断开',
 };
+
+
+// Shows what was typed in the six places. The last digit sends it.
+function draw(input) {
+  input.value = input.value.replace(/\D/g, '').slice(0, 6);
+  [...input.nextElementSibling.children].forEach((cell, i) => {
+    cell.textContent = input.value[i] ?? '';
+    cell.className = i < input.value.length ? 'filled' : i === input.value.length ? 'next' : '';
+  });
+}
 
 function show(name, error = '') {
   for (const view of views) $(view).hidden = view !== name;
@@ -53,41 +63,35 @@ async function refresh(error = '') {
   polling = setTimeout(refresh, status.state === 'requested' ? 700 : 3000);
 }
 
-async function submit(event, path, body, view) {
-  event.preventDefault();
-  const button = event.target.querySelector('button');
-  button.disabled = true;
-  try {
-    const result = await call(path, body);
-    if (result.error) show(view, result.error);
-    else {
-      if (path === 'connect') show('waiting'); // The desktop opens by itself from here, however fast the host is.
-      await refresh();
+for (const [view, id] of [['login', 'totp'], ['connect', 'code']]) {
+  const input = $(id);
+  const send = async () => {
+    if (input.value.length < 6 || input.disabled) return;
+    input.disabled = true;
+    let error = '';
+    try {
+      const result = await call(view, { code: input.value });
+      error = result.error ?? '';
+      if (!error && view === 'connect') show('waiting'); // The desktop opens by itself from here, however fast the host is.
+    } catch {
+      error = 'network';
     }
-  } catch {
-    show(view, 'network');
-  } finally {
-    button.disabled = false;
-  }
+    input.disabled = false;
+    input.value = '';
+    draw(input);
+    if (error) show(view, error);
+    else await refresh();
+  };
+  draw(input);
+  // Typed over the digits there, not between them.
+  input.addEventListener('focus', () => input.setSelectionRange(6, 6));
+  input.addEventListener('input', () => { draw(input); send(); });
+  $(view).addEventListener('submit', (event) => { event.preventDefault(); send(); });
 }
-
-$('login').addEventListener('submit', (event) => {
-  const password = $('password').value;
-  $('password').value = '';
-  submit(event, 'login', { password }, 'login');
-});
-$('connect').addEventListener('submit', (event) => {
-  submit(event, 'connect', { code: $('code').value.replace(/\D/g, '') }, 'connect');
-});
-$('code').addEventListener('input', () => {
-  const digits = $('code').value.replace(/\D/g, '').slice(0, 6);
-  $('code').value = digits.length > 3 ? digits.slice(0, 3) + ' ' + digits.slice(3) : digits;
-});
 document.addEventListener('input', () => { $('error').textContent = ''; });
 for (const id of ['cancel', 'end']) {
   $(id).addEventListener('click', async () => {
     try { await call('end', {}); } catch {}
-    $('code').value = '';
     refresh();
   });
 }

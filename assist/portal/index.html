@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="robots" content="noindex" />
     <title>远程协助</title>
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
@@ -11,28 +11,36 @@
     <script type="module" src="/assist/portal.js"></script>
   </head>
   <body>
+    <header><img src="/icon.svg" alt="" width="36" height="36" />远程协助</header>
     <main>
       <form id="login" hidden>
-        <h1>登录</h1>
-        <input id="password" type="password" autocomplete="current-password" aria-label="密码" placeholder="密码" required />
-        <button>登录</button>
+        <h1><label for="totp">输入动态密码</label></h1>
+        <div class="digits">
+          <input id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" />
+          <div class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
       </form>
       <form id="connect" hidden>
-        <h1>远程协助</h1>
-        <input id="code" class="code" inputmode="numeric" autocomplete="off" aria-label="连接码" placeholder="000 000" maxlength="7" required />
-        <button>连接</button>
+        <h1><label for="code">输入对方的连接码</label></h1>
+        <div class="digits">
+          <input id="code" inputmode="numeric" autocomplete="off" maxlength="7" />
+          <div class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
       </form>
       <section id="waiting" hidden>
         <h1>正在连接</h1>
         <div class="bar" role="progressbar" aria-label="正在连接"></div>
-        <button id="cancel" type="button" class="quiet">取消</button>
+        <button id="cancel" type="button">取消</button>
       </section>
       <section id="active" hidden>
         <h1 id="hostName"></h1>
-        <a class="button" href="/">打开桌面</a>
-        <button id="end" type="button" class="danger">结束协助</button>
+        <div class="actions">
+          <a class="button" href="/">打开桌面</a>
+          <button id="end" type="button">结束协助</button>
+        </div>
       </section>
       <p id="error" role="alert"></p>
     </main>
+    <footer><a href="/download">下载 Windows 版</a></footer>
   </body>
 </html>

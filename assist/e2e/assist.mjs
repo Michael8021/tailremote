@@ -4,7 +4,8 @@
 // --no-udp: the host's network blocks UDP; its media must come through a WebSocket.
 import { chromium } from 'playwright';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,7 +17,7 @@ const { values: opt } = parseArgs({
     relay: { type: 'string' }, host: { type: 'string' }, engine: { type: 'string' }, video: { type: 'string' },
     'relay-only': { type: 'boolean', default: false }, 'find-direct': { type: 'boolean', default: false },
     'no-udp': { type: 'boolean', default: false }, // Used by nat.sh:
-    public: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, port: { type: 'string', default: '18790' },
+    public: { type: 'string' }, other: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, port: { type: 'string', default: '18790' },
     channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false },
   },
 });
@@ -35,7 +36,14 @@ const turnPort = opt['no-udp'] ? stunPort + 1 : stunPort; // Nobody answers the 
 const lan = opt.public ?? Object.values(networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address))?.address ?? '127.0.0.1';
 const mode = ['relay-only', 'find-direct', 'no-udp'].find((m) => opt[m]) ?? 'direct';
 const temp = mkdtempSync(join(tmpdir(), 'assist-'));
-const password = 'correct horse battery';
+// The code an authenticator app shows for this key.
+const loginKey = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+function loginCode() {
+  const period = Buffer.alloc(8);
+  period.writeUInt32BE(Math.floor(Date.now() / 30000), 4);
+  const mac = createHmac('sha1', '12345678901234567890').update(period).digest();
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
 const children = [];
 
 function start(command, args, env = {}) {
@@ -148,13 +156,26 @@ async function checkFiles(direct) {
   console.log(JSON.stringify({ direct, upMBps: Math.round(size / up.ms / 100) / 10, fpsMeanwhile: up.fps, downMBps: Math.round(size / downMs / 100) / 10 }));
 }
 
+// Stands in for the public STUN server that the page asks besides the relay.
+const otherStun = createSocket('udp4');
+otherStun.on('message', (request, from) => {
+  const reply = Buffer.alloc(32);
+  reply.writeUInt32BE(0x0101000c);
+  request.copy(reply, 4, 4, 20);
+  reply.writeUInt32BE(0x00200008, 20);
+  reply.writeUInt16BE(1, 24);
+  reply.writeUInt16BE(from.port ^ 0x2112, 26);
+  from.address.split('.').forEach((n, i) => { reply[28 + i] = n ^ request[4 + i]; });
+  otherStun.send(reply, from.port, from.address);
+});
+
 let relay, host, browser, page;
 try {
-  const hash = spawnSync(opt.relay, ['-hash-password'], { input: password + '\n', encoding: 'utf8' }).stdout;
-  writeFileSync(join(temp, 'hash'), hash);
+  await new Promise((ready) => otherStun.bind(stunPort + 95, opt.other ?? lan, ready));
+  writeFileSync(join(temp, 'key'), loginKey);
   relay = start(opt.relay, [
     '-listen', `${address}:${opt.port}`, '-origin', origin, '-public-ip', lan, '-turn-port', String(turnPort),
-    '-web', join(repo, 'web'), '-portal', join(repo, 'assist/portal'), '-password-file', join(temp, 'hash'), ...(opt.public ? ['-turn-listen', opt.public] : ['-allow-private-peers']),
+    '-web', join(repo, 'web'), '-portal', join(repo, 'assist/portal'), '-login-key-file', join(temp, 'key'), ...(opt.public ? ['-turn-listen', opt.public] : ['-allow-private-peers']),
     '-relay-min', String(turnPort + 100), '-relay-max', String(turnPort + 140),
     ...(opt['no-udp'] ? [] : ['-stun-alt-port', String(stunAltPort)]), ...(opt['relay-only'] ? ['-relay-only'] : []),
   ]);
@@ -198,18 +219,21 @@ try {
   const problems = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
   page.on('pageerror', (e) => problems.push(String(e)));
-  await page.addInitScript((relayFirst) => {
+  await page.addInitScript(({ relayFirst, other }) => {
     const Native = window.RTCPeerConnection;
     window.__pcs = [];
     window.RTCPeerConnection = class extends Native {
-      constructor(config) { super(relayFirst ? { ...config, iceTransportPolicy: 'relay' } : config); window.__pcs.push(this); }
+      constructor(config) {
+        const text = JSON.stringify(config);
+        config = JSON.parse(text.replace('stun:stun.cloudflare.com:3478', other));
+        super(relayFirst ? { ...config, iceTransportPolicy: 'relay' } : config);
+        if (text.includes('turn:')) window.__pcs.push(this); // Not the one that only asks for addresses.
+      }
     };
-  }, opt['find-direct']);
+  }, { relayFirst: opt['find-direct'], other: `stun:${opt.other ?? lan}:${stunPort + 95}` });
   await page.goto(origin + '/');
-  await page.fill('#login:not([hidden]) #password', password);
-  await page.click('#login button');
+  await page.type('#login:not([hidden]) #totp', loginCode());
   await page.waitForSelector('#connect:not([hidden])');
-  await page.type('#code', code);
   assert(await page.evaluate(() => fetch('/api/status').then((r) => r.status)) === 409, 'reachable without a code');
   problems.length = 0; // The refusal just provoked is logged by the browser.
   let sessionID;
@@ -239,7 +263,7 @@ try {
     if (r.url() === origin + '/api/offer' && r.ok()) ({ sessionID } = await r.json());
   });
   const asked = Date.now();
-  await page.click('#connect button');
+  await page.type('#code', code);
   await page.waitForURL(origin + '/');
   await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth > 0, null, { timeout: 30000 });
   const firstFrameMs = Date.now() - asked;
@@ -330,7 +354,6 @@ try {
     page = portal;
     await page.waitForSelector('#connect:not([hidden])');
     await page.fill('#code', code);
-    await page.click('#connect button');
     await page.waitForURL(origin + '/');
     ui('press', 'AssistSecondary', label.end);
     await page.waitForURL(origin + '/assist/', { timeout: 10000 });
@@ -347,6 +370,7 @@ try {
   if (opt.shots && page) { mkdirSync(opt.shots, { recursive: true }); await page.screenshot({ path: join(opt.shots, 'failure.png') }).catch(() => {}); }
   process.exitCode = 1;
 } finally {
+  otherStun.close();
   await browser?.close();
   if (windows) try { ui('close'); } catch {}
   for (const child of children) child.kill();

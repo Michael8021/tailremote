@@ -3,6 +3,8 @@
 (() => {
   const { iceServers, relayOnly, page } = window.__trAssist;
   const Native = window.RTCPeerConnection;
+  // Only ever asked for our public address. Not our server: proxies are often told to leave that one alone.
+  const otherStun = 'stun:stun.cloudflare.com:3478';
   const ofScheme = (scheme) => iceServers.map((server) => ({ ...server, urls: [server.urls].flat().filter((url) => url.startsWith(scheme)) }))
     .filter((server) => server.urls.length);
   let latest = null;
@@ -68,7 +70,7 @@
   const reasons = {
     udp: zh ? '你的网络不支持 UDP' : 'UDP blocked on your network',
     hostUdp: zh ? '对方网络不支持 UDP' : 'UDP blocked on their network',
-    strict: zh ? '你的网络或代理限制直连' : 'your network or proxy allows no direct path',
+    strict: zh ? '你的代理或网络限制直连' : 'your network or proxy allows no direct path',
     hostStrict: zh ? '对方网络限制直连' : 'their network allows no direct path',
     none: zh ? '双方网络未能打通' : 'no direct path found',
   };
@@ -79,11 +81,27 @@
     const ports = [...(description?.sdp ?? '').matchAll(/^a=candidate:(?:\S+ ){4}(\S+) (\d+) typ srflx/gm)].map((m) => m[1] + ' ' + m[2]);
     return new Set(ports).size;
   }
+  // Our server may see the real address while a proxy sends what goes elsewhere, the other computer
+  // included, from another one. So ask a server elsewhere as well, from the same port.
+  let readdressed = null;
+  async function checkAddress(current) {
+    const pc = new Native({ iceServers: [...ofScheme('stun:'), { urls: otherStun }] });
+    try {
+      pc.createDataChannel('');
+      const addresses = gathered(pc, () => false);
+      await pc.setLocalDescription();
+      await addresses;
+      const seen = new Set((await givenPorts(pc)).map((s) => s.address + ' ' + s.port));
+      readdressed = seen.size > 1 ? current : null;
+    } finally {
+      pc.close();
+    }
+  }
   function whyRelayed(pc) {
     if (relayOnly || pc !== asked.pc || Date.now() - asked.at < 12000) return ''; // Still trying.
     const mine = publicPorts(pc.currentLocalDescription);
     const theirs = publicPorts(pc.currentRemoteDescription);
-    return ' · ' + reasons[mine === 0 ? 'udp' : theirs === 0 ? 'hostUdp' : mine > 1 ? 'strict' : theirs > 1 ? 'hostStrict' : 'none'];
+    return ' · ' + reasons[mine === 0 ? 'udp' : theirs === 0 ? 'hostUdp' : mine > 1 || readdressed === pc ? 'strict' : theirs > 1 ? 'hostStrict' : 'none'];
   }
 
   // A network that gives every destination another port may count them up. The last ones it gave
@@ -129,6 +147,7 @@
   // until a direct path works, and nothing changes if none does.
   async function findDirect({ pc, id }) {
     if (await isRelayed(pc) !== true || pc.signalingState !== 'stable') return;
+    checkAddress(pc).catch(() => {});
     const before = await givenPorts(pc);
     if (!lastPorts.size) lastPorts = new Map(before.map((s) => [s.url, s.port]));
     pc.setConfiguration(configuration(ofScheme('stun:')));

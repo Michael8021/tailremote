@@ -7,7 +7,7 @@ After=network-online.target
 [Service]
 User=@NAME@
 Group=@NAME@
-ExecStart=/opt/@NAME@/relay -listen 127.0.0.1:8790 -origin https://@DOMAIN@ -public-ip @PUBLIC_IP@ -turn-listen @LISTEN_IP@ -relay-min 30100 -relay-max 30139 -stun-alt-port 30140 -web /opt/@NAME@/web -portal /opt/@NAME@/portal -password-file /etc/@NAME@/password.hash
+ExecStart=/opt/@NAME@/relay -listen 127.0.0.1:8790 -origin https://@DOMAIN@ -public-ip @PUBLIC_IP@ -turn-listen @LISTEN_IP@ -relay-min 30100 -relay-max 30139 -stun-alt-port 30140 -web /opt/@NAME@/web -portal /opt/@NAME@/portal -login-key-file /etc/@NAME@/login.key
 Restart=on-failure
 RestartSec=3
 Environment=GOMEMLIMIT=200MiB
