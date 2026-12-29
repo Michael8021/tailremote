@@ -129,6 +129,7 @@ jobs:
           $out = (& ./windows/build.ps1 -Version $env:VERSION -Cache "$env:RUNNER_TEMP\build" | Select-Object -Last 1)
           New-Item -ItemType Directory e2e | Out-Null
           Copy-Item "$out/TailRemote.exe" e2e/zh.exe
+          Copy-Item "$out/Web" e2e/Web -Recurse # Only the released exe carries its pages inside.
           Copy-Item dist/TailRemote.exe e2e/en.exe
           Push-Location assist
           go build -o ../e2e/relay.exe ./relay
@@ -169,7 +170,7 @@ jobs:
           (cd assist/e2e && npm install --no-audit --no-fund)
           # Alone in a folder and renamed by the browser, as people will run it.
           mkdir single
-          if [ "$MODE" = --zh ]; then mv zh.exe "single/TailRemote (1).exe"; else mv en.exe "single/TailRemote (1).exe"; fi
+          if [ "$MODE" = --zh ]; then mv zh.exe "single/TailRemote (1).exe"; mv Web single/; else mv en.exe "single/TailRemote (1).exe"; fi
           node assist/e2e/assist.mjs --relay ./relay.exe --host "$(pwd -W)/single/TailRemote (1).exe" --channel msedge --shots shots $MODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
