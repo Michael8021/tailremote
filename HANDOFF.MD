@@ -45,7 +45,7 @@
 
 - **域名不变**：exe 只认域名，不用重新构建，发出去的 exe 继续能用。把 DNS 的 A 记录指到新 IP 即可，不能套 CDN，因为 STUN/TURN 用同一个域名直连。
 - **换域名**：改 Actions Secret `ASSIST_SERVER`，重新构建，旧 exe 作废。Secret `ASSIST_PACKAGE_KEY` 不用变。
-- 全新的 Debian 或 Ubuntu：把 `assist/deploy/example.env` 复制到仓库外面填好，运行 `deploy.sh <配置> install`。它装 Nginx 和证书、建用户和服务、开 ufw、问一次网页密码。证书要等 DNS 指过来才能签，没指好时会停下，指好再跑一遍即可。云厂商自己的防火墙要手动放行 TCP 80、443、3478，UDP 3478、30100–30140。
+- 全新的 Debian 或 Ubuntu：把 `assist/deploy/example.env` 复制到仓库外面填好，运行 `deploy.sh <配置> install`。它装 Nginx 和证书、建用户和服务、开 ufw，第一次会打印一把密钥，手动加进 Google Authenticator 之类的应用。证书要等 DNS 指过来才能签，没指好时会停下，指好再跑一遍即可。云厂商自己的防火墙要手动放行 TCP 80、443、3478，UDP 3478、30100–30140。
 - 3478 和 30140 写死在 exe 里（`Assist.cpp`），不能改。
 - `update` 用当前提交构建 relay 和网页，从 Actions 取同一份代码的 exe，换上后从公网核对，不对就自动退回；relay 没变就不重启。重启会中断正在进行的协助。`rollback` 回到上一次更新之前。服务器上的 Nginx 和 systemd 配置只有 `install` 会写，`install` 不碰不是它写的配置。
 - 脚本由 CI 的 `deploy` 任务在干净的 Ubuntu 上验证：安装、更新、坏版本自动退回、手动退回。没有验证的是真实域名签证书那一步。
@@ -57,7 +57,9 @@
 
 - 协助必须做在主界面里、只有一个 exe、不弹窗、不改原界面的样子。独立窗口和第二个 exe 的方案已被否决。
 - 报连接码就是同意，不再弹“允许”（用户决定）。安全靠：码只能用一次、10 分钟过期、只有登录过的网页能输、每分钟限次数。连上后 host 进程里才会另起一个只监听 127.0.0.1 的 `serve()`，有自己的口令和会话，不碰常规 host。它不能恢复常规 host 改过的分辨率。
+- 协助网页谁都能打开，登录前只放产品名、输入框和下载链接，不显示电脑名、在线状态之类的信息。风格是简洁、靠左、跟随系统深浅色，输满 6 位自动提交；用户否决过黑底居中卡片那种模板样子。
 - 断开感知：relay 给每个打开的桌面页编号，`viewer.js` 在 `pagehide` 时上报，最后一页关掉就立即结束会话。刷新不算离开，因为浏览器拿到新页面后才卸载旧页面。网页崩溃或断网没有上报时，由 host 在 60 秒没有会话后结束。不要再加长保留时间，用户明确不要。
+- 连上时主界面只浮到最前一次，不抢焦点，也不闪。以前用 `FLASHW_TIMERNOFG`，对方不点窗口就会让窗口和任务栏图标一直闪，用户嫌烦，已去掉。
 - relay 仍保留 `deny` 和等待超时，是为了兼容已经发出去的旧版。
 - 对方用的是完整的 TailRemote，会有它的默认行为：没装 Tailscale 时局域网直连默认开启。开机自启只在安装版默认开（用户决定）：免安装的 exe 多半只用一次，要用的人自己勾。已经设过的电脑不变。
 
@@ -80,6 +82,7 @@
 - TURN 协议本身只在建立和续期时核对账号，会话结束后已建好的中转还会继续到过期。`turn.go` 记录每个中转端口属于哪次会话，结束时直接关掉，由 `TestTURNCredentialsEndWithSession` 守着。
 - 控制端也没有 UDP 时，TURN 要能把包发给 relay 自己的公网 IP。权限检查只看得到 IP，看不到端口，所以在 `relayConn.WriteTo` 里再按端口放行，只准发给这种 host 端口。不要放宽这里，否则又成了访问 VPS 内部服务的跳板。
 - `pion/stun` 旧版会被一个畸形包打崩（GO-2026-6163）。CI 会跑 `govulncheck`，报漏洞就升级依赖。
+- 登录只用动态密码（用户决定，不想记长密码），密钥在服务器的 `/etc/<名字>/login.key`，`relay -new-login-key` 可以生成新的。同一时刻有 3 个有效码，所以限次要紧：每 IP 15 分钟 10 次，全部来源合计每小时 60 次，放宽前先算被猜中的概率。每个码只能用一次，在两台电脑上连着登录要等下一个码。
 - 登录 12 小时有效，会话进行中由 `/assist/state` 轮询自动续期，Cookie 和服务端记录要一起续。
 
 ### 连接：先通
@@ -100,6 +103,8 @@
 - 请路由器开端口（UPnP）只在被控端做，全自动，浏览器做不到也不需要。`RouterPort.c` 是协议，`AssistRouter.cpp` 管时机：打开协助时找路由器，每次会话开一个端口，结束就关；租期 600 秒，中途续，程序崩了也会自己过期。只接受默认网关自己的回答；只支持永久规则的路由器（错误 725）不动它；路由器的外网 IP 和 STUN 查到的不同（运营商还有一层 NAT）时不开。找路由器的线程没人等它，等它会拖慢退出，下一次启动会失败。
 - 猜端口：控制端网络换端口但按顺序往上数时，`viewer.js` 每轮找直连先查出当前数到几，在 offer 里加一行 `a=x-ports:<ip> <首>-<末>`，引擎 `tailrtc_open_toward` 朝这些端口各发一个 TTL 4 的包，只打开自己这边的路由器和防火墙，到不了对方网络，不像扫端口。每轮最多 512 个。端口随机变、对方路由器也不能开端口时，仍然只能中转。
 - 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。关掉代理后最多约 15 秒会自动切到直连。
+- 上一条在 relay 地址设了绕过 TUN 时最难看出来：STUN 直连，查到的是真实地址，只有一个端口，以前浮窗会写“双方网络未能打通”。现在走中转时，`viewer.js` 的 `checkAddress` 会从同一个端口再问一次 Cloudflare 的 STUN，两边看到的地址不同就写“你的代理或网络限制直连”；它用单独的连接，不影响找直连。人工排查时先在控制端 `route -n get <对方公网 IP>`，出口是 `utun` 就是它；代理出口恰好是 relay 那台 VPS 时，在 VPS 上抓发往对方的 UDP 也能看到。用户说代理关了，也要看 `scutil --nc list` 是否仍为 Connected，可能只关了系统代理或换了模式。
+- 代理规则命中 DIRECT 也不够：Shadowrocket 的 DIRECT 会由它自己的 socket 转发，每个目标换一个随机端口，和 STUN 查到的仍对不上。不关代理的验证办法：`sudo route -n add -host <对方公网 IP> <本地网关>`，只让对方绕开 TUN。实测约 1 秒切到直连，删掉路由约 10 秒后退回中转。
 - ICE restart 之后 `iceGatheringState` 可能还停在上一轮的 `complete`，直接返回会发出不带地址的 offer。`gathered(pc, enough, true)` 会忽略这个旧状态。
 - Windows 上 UDP 包 TTL 耗尽会让之后的 `recvfrom` 报 `WSAENETRESET`，引擎用 `SIO_UDP_NETRESET` 关掉了。
 - 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
@@ -135,7 +140,7 @@
 
 ### 测试
 
-- 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、counting（按顺序换端口）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
+- 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、proxied（到 relay 不换端口、到别处换）、counting（按顺序换端口）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
 - Windows 不分大小写：测试用的 `Web` 不能解到仓库目录里，会和 `web` 合成一个。
 - Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
