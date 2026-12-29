@@ -181,9 +181,6 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 		return
 	}
-	if r.URL.Path == "/get" { // Short enough to read out.
-		r.URL.Path = "/assist/get"
-	}
 	if r.URL.Path == "/assist/agent" {
 		s.serveAgent(w, r)
 		return
@@ -193,6 +190,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == "/get": // Short enough to read out.
+		s.servePage(w, r, "get.html")
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		s.serveAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/assist/"):
@@ -234,22 +233,24 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) servePage(w http.ResponseWriter, r *http.Request, name string) {
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Cache-Control", "no-cache")
+	serveFile(w, r, filepath.Join(s.cfg.portalDir, name))
+}
+
 func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/assist/")
 	if r.Method == http.MethodGet {
 		switch name {
 		case "state":
 			s.serveState(w, r)
-		case "", "get", "get.css", "portal.js", "portal.css", "files.js", "viewer.js":
+		case "", "get.css", "portal.js", "portal.css", "files.js", "viewer.js":
 			if name == "" {
 				name = "index.html"
-			} else if name == "get" {
-				name = "get.html"
 			}
-			w.Header().Set("Content-Security-Policy",
-				"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
-			w.Header().Set("Cache-Control", "no-cache")
-			serveFile(w, r, filepath.Join(s.cfg.portalDir, name))
+			s.servePage(w, r, name)
 		default:
 			http.NotFound(w, r)
 		}

@@ -130,8 +130,8 @@ check() {
   remote 'sleep 2; systemctl is-active --quiet "$NAME"' || { echo "The relay does not run." >&2; return 1; }
   [ "$(get /download | sum)" = "$(sum < "$work/stage/download/TailRemote.exe")" ] || { echo "/download is not the new exe." >&2; return 1; }
   for file in index.html get.html portal.js files.js viewer.js; do
-    page=${file#index.html}
-    [ "$(get "/assist/${page%.html}" | sum)" = "$(sum < "$work/stage/portal/$file")" ] || { echo "/assist/$file is not the new one." >&2; return 1; }
+    case $file in index.html) page=/assist/ ;; get.html) page=/get ;; *) page=/assist/$file ;; esac
+    [ "$(get "$page" | sum)" = "$(sum < "$work/stage/portal/$file")" ] || { echo "$page is not the new one." >&2; return 1; }
   done
   # Not a failure: the network this runs in may be the one that blocks UDP.
   local port
