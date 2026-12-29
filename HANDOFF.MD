@@ -122,6 +122,7 @@
 
 - 免安装版不能假定已有防火墙放行规则。协助 host 传入 options，Host.cpp 跳过防火墙同步。核对实际 exe 路径、当前网络配置文件和 UDP 入站规则，不能用旧安装目录的规则判断。
 - 免安装版面板每次启动后首次点“获取连接码”时，检查当前 exe 有没有 UDP 放行规则 `TailRemote Assist (UDP)`（所有网络、任何来源，和原版安装版的规则一样）。缺失或 exe 换了目录，就用独立的 `--sync-assist-firewall` 请求 UAC；取消也能用，只是更可能走中转。以前只放行专用网络的本地子网，但端口猜中后包来自没见过的端口，会被 Windows 防火墙丢掉，所以放宽；旧规则 `TailRemote Assist (Private LAN UDP)` 在提权时顺手删除。引擎只理会带本次会话 ICE 密码签名的包。不可调用原版 --sync-firewall 代替，它还会放行直连 TCP。验证用新目录，避免旧规则掩盖问题；CI 由 `assist/e2e/firewall.ps1` 在干净 Windows 上验证。
+- 要把一台电脑恢复成没用过的样子：退出程序，删防火墙规则 `TailRemote Assist (UDP)`（要管理员）、注册表 `HKCU\Software\TailRemote` 和 Run 项里的 `TailRemote`、`%ProgramData%\TailRemote`、`%LOCALAPPDATA%\TailRemote`。
 - 单 exe 没有卸载程序，用户同意后加的防火墙规则 `TailRemote Assist (UDP)` 在删掉 exe 后仍会留着。它只对那个路径的 exe 生效，风险很小。退出时自动删要每次多弹一次管理员确认，所以没做。路由器端口不会残留。
 - 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后文件确实会被删掉，只剩一个空文件夹。这是原版代码，fork 没改过。
 - PowerShell 的 `Start-Process` 会在参数末尾多加一个空格，`--host ` 匹配不上，程序会按普通启动处理：电脑上装了原版就重新启动原版服务，然后自己退出（退出码 0）。脚本里用 `ProcessStartInfo` 且 `UseShellExecute=$false`。
@@ -153,7 +154,7 @@ node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost
 
 ## 状态（2026-12-29）
 
-- 已上线，用户从公司网络连接并传过文件，确认没问题。真机（RX 5700）验证过：出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
+- 已上线，用户从公司网络连接并传过文件，也在清空过的 Windows 上从第一次打开测到远程控制，确认没问题。真机（RX 5700）验证过：出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
 - 真机实测（同城直连）：传文件约 10 MB/s，走 VPS 是 2.8 MB/s；下载 200 MB 时画面没有一次卡顿，延迟只多 10 ms，被控端 CPU 约占一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
 - 没测过：`deploy.sh install` 用真实域名签证书。
 - 原因未查明：真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
