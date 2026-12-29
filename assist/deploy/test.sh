@@ -29,13 +29,14 @@ expect "wrong password" "$(login 'something else')" 401
 deploy install
 expect "install again" "$(login "$ASSIST_PASSWORD")" 200
 
+git config user.name test && git config user.email test@example.com
+git commit -q --allow-empty -m "Another commit, the same relay"
 echo two > "$T/exe"
 started=$(systemctl show -p ExecMainStartTimestampMonotonic tailremote-assist)
 deploy update
 expect "exe after update" "$(served)" two
 expect "same relay keeps running" "$(systemctl show -p ExecMainStartTimestampMonotonic tailremote-assist)" "$started"
 
-git config user.name test && git config user.email test@example.com
 sed -i 's/^\tflag.Parse()$/\tflag.Parse()\n\tif !*makeHash {\n\t\tos.Exit(1)\n\t}/' assist/relay/main.go
 git commit -qam broken
 echo three > "$T/exe"

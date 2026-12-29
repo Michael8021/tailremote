@@ -135,6 +135,7 @@
 ### 测试
 
 - 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、counting（按顺序换端口）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
+- Windows 不分大小写：测试用的 `Web` 不能解到仓库目录里，会和 `web` 合成一个。
 - Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
@@ -153,7 +154,7 @@ node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost
 ## 状态（2026-12-29）
 
 - 已上线，用户从公司网络连过，确认没问题。真机（RX 5700）验证过：出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
-- 真机实测（同城直连）：传文件约 10 MB/s，走 VPS 是 2.8 MB/s；传输时画面不卡，被控端 CPU 约占一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
+- 真机实测（同城直连）：传文件约 10 MB/s，走 VPS 是 2.8 MB/s；下载 200 MB 时画面没有一次卡顿，延迟只多 10 ms，被控端 CPU 约占一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
 - 没测过：两台不同网络的电脑之间直传大文件；`deploy.sh install` 用真实域名签证书。
 - 原因未查明：真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
 - 没买代码签名证书（用户决定），所以下载后双击会有 SmartScreen 提示。

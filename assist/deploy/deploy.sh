@@ -75,10 +75,11 @@ upload() {
     aarch64) arch=arm64 ;;
     *) die "The relay is not built for this kind of server." ;;
   esac
-  (cd "$root/assist" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o "$work/stage/relay" ./relay)
+  # Without the commit in it, the same source gives the same file and needs no restart.
+  (cd "$root/assist" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$work/stage/relay" ./relay)
   chmod -R u=rwX,go=rX "$work/stage"
   # Without this macOS adds files of its own.
-  COPYFILE_DISABLE=1 tar -C "$work/stage" -czf "$work/stage.tgz" relay web portal download
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$work/stage" -czf "$work/stage.tgz" relay web portal download
   remote_with 'rm -rf "$NEW"; mkdir -m 700 "$NEW"; tar -xz --no-same-owner -C "$NEW"' < "$work/stage.tgz"
 }
 
