@@ -166,12 +166,15 @@ jobs:
           PACKAGE_KEY: ${{ secrets.ASSIST_PACKAGE_KEY }}
           MODE: ${{ matrix.mode }}
         run: |
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PACKAGE_KEY -in e2e.enc | tar -xf -
+          # Not into the checkout: to Windows the pages in "Web" would be the same folder as "web".
+          kit=$(cygpath -u "$RUNNER_TEMP")/kit
+          mkdir "$kit" "$kit/single"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PACKAGE_KEY -in e2e.enc | tar -xf - -C "$kit"
           (cd assist/e2e && npm install --no-audit --no-fund)
           # Alone in a folder and renamed by the browser, as people will run it.
-          mkdir single
-          if [ "$MODE" = --zh ]; then mv zh.exe "single/TailRemote (1).exe"; mv Web single/; else mv en.exe "single/TailRemote (1).exe"; fi
-          node assist/e2e/assist.mjs --relay ./relay.exe --host "$(pwd -W)/single/TailRemote (1).exe" --channel msedge --shots shots $MODE
+          if [ "$MODE" = --zh ]; then mv "$kit/zh.exe" "$kit/single/TailRemote (1).exe"; mv "$kit/Web" "$kit/single/"; else mv "$kit/en.exe" "$kit/single/TailRemote (1).exe"; fi
+          kit=$(cygpath -m "$kit")
+          node assist/e2e/assist.mjs --relay "$kit/relay.exe" --host "$kit/single/TailRemote (1).exe" --channel msedge --shots shots $MODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
