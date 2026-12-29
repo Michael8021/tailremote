@@ -84,6 +84,7 @@
   // Our server may see the real address while a proxy sends what goes elsewhere, the other computer
   // included, from another one. So ask a server elsewhere as well, from the same port.
   let readdressed = null;
+  let checked = {};
   async function checkAddress(current) {
     const pc = new Native({ iceServers: [...ofScheme('stun:'), { urls: otherStun }] });
     try {
@@ -98,7 +99,13 @@
     }
   }
   function whyRelayed(pc) {
-    if (relayOnly || pc !== asked.pc || Date.now() - asked.at < 12000) return ''; // Still trying.
+    if (relayOnly || pc !== asked.pc) return '';
+    const now = Date.now();
+    if (checked.pc !== pc || now - checked.at > 15000) {
+      checked = { pc, at: now };
+      checkAddress(pc).catch(() => {});
+    }
+    if (now - asked.at < 12000) return ''; // Still trying.
     const mine = publicPorts(pc.currentLocalDescription);
     const theirs = publicPorts(pc.currentRemoteDescription);
     return ' · ' + reasons[mine === 0 ? 'udp' : theirs === 0 ? 'hostUdp' : mine > 1 || readdressed === pc ? 'strict' : theirs > 1 ? 'hostStrict' : 'none'];
@@ -147,7 +154,6 @@
   // until a direct path works, and nothing changes if none does.
   async function findDirect({ pc, id }) {
     if (await isRelayed(pc) !== true || pc.signalingState !== 'stable') return;
-    checkAddress(pc).catch(() => {});
     const before = await givenPorts(pc);
     if (!lastPorts.size) lastPorts = new Map(before.map((s) => [s.url, s.port]));
     pc.setConfiguration(configuration(ofScheme('stun:')));

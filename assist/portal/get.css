@@ -26,7 +26,7 @@ h3 { margin: 28px 0 14px; font-size: 17px; font-weight: 600; }
 .btn { display: inline-grid; place-items: center; min-height: 34px; padding: 0 16px; border: 1px solid #dfe3e9; border-radius: 9px; font-weight: 600; white-space: nowrap; }
 .main.btn { max-width: none; width: auto; min-width: 88px; padding: 0 16px; background: #347cf3; border-color: #347cf3; color: #fff; }
 
-.panel { width: 100%; max-width: 520px; padding-bottom: 22px; border-radius: 9px; background: #f5f6f8; box-shadow: 0 10px 30px #0b203626; }
+.panel { width: 100%; max-width: 520px; padding-bottom: 22px; border-radius: 9px; background: #fafafc; box-shadow: 0 10px 30px #0b203626; }
 .bar-top { position: relative; display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 16px; font-size: 12px; }
 .state { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 13px; background: #e6f4ec; font-weight: 600; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: #aab0b9; }
@@ -45,7 +45,8 @@ h3 { margin: 28px 0 14px; font-size: 17px; font-weight: 600; }
 .card .number { padding: 0 4px; font-size: 28px; line-height: 38px; font-variant-numeric: tabular-nums; outline: 3px solid var(--mark); outline-offset: 5px; border-radius: 4px; }
 
 .cut { padding-bottom: 0; }
-.cut .panel { min-height: 104px; border-radius: 9px 9px 0 0; }
+.cut .panel { height: 134px; padding: 0; border-radius: 9px 9px 0 0; }
+.warn { color: #c96a12; }
 
 .pair { grid-template-columns: 1fr 1fr; gap: 24px; }
 .guard { position: relative; width: 100%; min-height: 190px; padding: 22px; display: flex; flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; gap: 14px; background: #0067b8; color: #fff; }

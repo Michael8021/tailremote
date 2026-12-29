@@ -83,8 +83,8 @@ for (const [view, id] of [['login', 'totp'], ['connect', 'code']]) {
     else await refresh();
   };
   draw(input);
-  // Typed over the digits there, not between them.
-  input.addEventListener('focus', () => input.setSelectionRange(6, 6));
+  // New digits always go to the end, wherever the field is clicked.
+  for (const event of ['focus', 'click']) input.addEventListener(event, () => input.setSelectionRange(6, 6));
   input.addEventListener('input', () => { draw(input); send(); });
   $(view).addEventListener('submit', (event) => { event.preventDefault(); send(); });
 }
