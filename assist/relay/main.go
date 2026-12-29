@@ -181,6 +181,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 		return
 	}
+	if r.URL.Path == "/get" { // Short enough to read out.
+		r.URL.Path = "/assist/get"
+	}
 	if r.URL.Path == "/assist/agent" {
 		s.serveAgent(w, r)
 		return

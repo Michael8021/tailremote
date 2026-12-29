@@ -235,7 +235,7 @@ try {
   await page.route('**/download', (route) => route.fulfill({ headers: { 'content-disposition': 'attachment; filename="TailRemote.exe"' }, contentType: 'application/octet-stream', body: 'exe' }));
   await page.goto(origin + '/');
   const [exe] = await Promise.all([page.waitForEvent('download'), page.click('footer a')]);
-  assert(exe.suggestedFilename() === 'TailRemote.exe' && page.url() === origin + '/assist/get', 'the download shows no guide');
+  assert(exe.suggestedFilename() === 'TailRemote.exe' && page.url() === origin + '/get', 'the download shows no guide');
   await page.goto(origin + '/');
   await page.type('#login:not([hidden]) #totp', loginCode());
   await page.waitForSelector('#connect:not([hidden])');
