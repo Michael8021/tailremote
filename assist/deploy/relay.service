@@ -1,0 +1,39 @@
+# Written by assist/deploy/deploy.sh
+[Unit]
+Description=TailRemote assist relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=@NAME@
+Group=@NAME@
+ExecStart=/opt/@NAME@/relay -listen 127.0.0.1:8790 -origin https://@DOMAIN@ -public-ip @PUBLIC_IP@ -turn-listen @LISTEN_IP@ -relay-min 30100 -relay-max 30139 -stun-alt-port 30140 -web /opt/@NAME@/web -portal /opt/@NAME@/portal -password-file /etc/@NAME@/password.hash
+Restart=on-failure
+RestartSec=3
+Environment=GOMEMLIMIT=200MiB
+MemoryMax=256M
+CPUWeight=50
+TasksMax=128
+LimitNOFILE=8192
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_NETLINK
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

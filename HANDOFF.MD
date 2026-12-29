@@ -16,6 +16,7 @@
 | `assist/portal/files.js`、`windows/assist/AssistFiles.cpp`、`AssistBridge.cpp` | 直连时文件不经过 VPS；`AssistBridge` 也是 VPS 隧道用的流转发 |
 | `windows/assist/RouterPort.c`、`AssistRouter.cpp` | 请对方家里的路由器临时开端口（UPnP） |
 | `tailrtc/src/ice_srflx.c` | 用媒体 socket 查询公网地址，会话中也能重查 |
+| `assist/deploy` | 装新服务器、更新、回退；真实地址只写在仓库外的配置里 |
 | `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端 |
 
 对上游文件的改动只有：`tailrtc` 的 CMake、头文件、`tailrtc.c`、`tailrtc_transport.c`、`tailrtc_send.c`、`sctp.c`、`sctp_data.c`，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderFrame.cpp`、`media/EncoderSelection.cpp/h`、`HostSessionRoutes.cpp`、`panel/*`。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
@@ -23,6 +24,26 @@
 ## 分支
 
 `main` 只跟 `upstream/main` 快进，功能在 `assist`。更新：`git fetch upstream`，快进 `main`，再 `git rebase main`。上游自动关闭外部 PR，不要向它提交。
+
+### 升级到上游新版本
+
+1. 按上面 rebase。冲突多半在 `tailrtc/src/sctp*.c/h`、`Session.cpp` 和 `panel/*`。把现在的改动套到 v2.5.0 上试过，冲突 3 个文件，都在 SCTP；套到 v2.4.0 上冲突 13 个。越早跟越省事，不要攒几个大版本。
+2. 解冲突时保留“坑”里写了原因的改动，尤其是停用官方更新源。上游网页加了内联脚本或外部资源时改 `serveWeb`。
+3. 推 `assist`，Actions 全绿（relay、nat、windows）才算好。版本号自动取自 `CHANGELOG.md`。
+4. `assist/deploy/deploy.sh <配置> update`。
+5. 真机连一次，看直连、传文件和结束。
+
+### 换服务器或再部署一套
+
+代码不绑定服务器，地址都是 `relay` 的启动参数（`relay -h`）。
+
+- **域名不变**：exe 只认域名，不用重新构建，发出去的 exe 继续能用。把 DNS 的 A 记录指到新 IP 即可，不能套 CDN，因为 STUN/TURN 用同一个域名直连。
+- **换域名**：改 Actions Secret `ASSIST_SERVER`，重新构建，旧 exe 作废。Secret `ASSIST_PACKAGE_KEY` 不用变。
+- 全新的 Debian 或 Ubuntu：把 `assist/deploy/example.env` 复制到仓库外面填好，运行 `deploy.sh <配置> install`。它装 Nginx 和证书、建用户和服务、开 ufw、问一次网页密码。证书要等 DNS 指过来才能签，没指好时会停下，指好再跑一遍即可。云厂商自己的防火墙要手动放行 TCP 80、443、3478，UDP 3478、30100–30140。
+- 3478 和 30140 写死在 exe 里（`Assist.cpp`），不能改。
+- `update` 用当前提交构建 relay 和网页，从 Actions 取同一份代码的 exe，换上后从公网核对，不对就自动退回；relay 没变就不重启。重启会中断正在进行的协助。`rollback` 回到上一次更新之前。服务器上的 Nginx 和 systemd 配置只有 `install` 会写，`install` 不碰不是它写的配置。
+- 脚本由 CI 的 `deploy` 任务在干净的 Ubuntu 上验证：安装、更新、坏版本自动退回、手动退回。没有验证的是真实域名签证书那一步。
+- 反向代理：`/assist/agent` 要转发 WebSocket 升级头；带上 `X-Real-IP`；关掉请求和响应缓冲；不限制请求体大小；`/download` 直接返回 exe。
 
 ## 坑
 

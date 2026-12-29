@@ -44,6 +44,14 @@ jobs:
           chromium=$(find ~/.cache/ms-playwright -name 'chrome-headless-shell' -type f | head -1)
           sudo env "PATH=$PATH" assist/e2e/nat.sh out/relay out/devhost out/enginehost out/v.h264 "$chromium"
 
+  # A server from nothing, an update, an update that does not work, and the way back.
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: shellcheck -e SC2016 assist/deploy/deploy.sh && assist/deploy/test.sh
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -51,9 +59,15 @@ jobs:
       # The relay's host name; without this secret the build has no remote assist tab.
       TAILREMOTE_ASSIST_SERVER: ${{ secrets.ASSIST_SERVER }}
       ESBUILD_VERSION: '0.28.2'
-      VERSION: '2.5.1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The upstream version this branch sits on, so that a rebase needs no change here.
+      - name: Version
+        shell: bash
+        run: |
+          version=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md | cut -c5-)
+          test -n "$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: tailrtc/.deps/mbedtls-min

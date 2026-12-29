@@ -1,0 +1,220 @@
+#!/bin/bash
+# deploy.sh <config> install    A new Debian or Ubuntu server, from nothing. Safe to run again.
+# deploy.sh <config> update     This commit's relay, pages and exe. Goes back by itself if they do not work.
+# deploy.sh <config> rollback   What ran before the last update.
+# The config is a copy of example.env, kept outside the repository.
+set -euo pipefail
+
+die() { echo "$*" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+[ $# = 2 ] || { sed -n '2,5s/^# //p' "$0"; exit 2; }
+
+NAME=tailremote-assist
+CERT_DIR=
+EXE=
+PACKAGE_KEY_FILE=$HOME/.config/tailremote-assist/package.key
+# shellcheck disable=SC1090
+. "$1"
+: "${SSH:?}" "${DOMAIN:?}" "${PUBLIC_IP:?}"
+[[ $NAME =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "NAME: lower-case letters, digits and hyphens only"
+[[ $DOMAIN =~ ^[a-z0-9.-]+$ ]] || die "DOMAIN: a host name only"
+[[ $PUBLIC_IP =~ ^[0-9]+(\.[0-9]+){3}$ ]] || die "PUBLIC_IP: an IPv4 address"
+[[ $CERT_DIR =~ ^[A-Za-z0-9/._-]*$ ]] || die "CERT_DIR: a plain path"
+
+# remote_with passes our input on; remote keeps it for the questions asked here.
+remote_with() {
+  local vars="set -euo pipefail; NAME=$NAME DOMAIN=$DOMAIN PUBLIC_IP=$PUBLIC_IP CERT_DIR=$CERT_DIR; APP=/opt/$NAME; NEW=/root/$NAME-new; PREV=/root/$NAME-prev
+# Done once it answers. A version that kept failing must not count against the next one.
+restart_relay() {
+  systemctl reset-failed $NAME 2>/dev/null || true
+  systemctl restart $NAME
+  for _ in {1..50}; do
+    if (exec 3<>/dev/tcp/127.0.0.1/8790) 2>/dev/null; then return 0; fi
+    sleep 0.2
+  done
+  echo 'The relay does not answer.' >&2; return 1
+}"
+  # shellcheck disable=SC2086
+  $SSH "bash -c $(printf %q "$vars
+$1")"
+}
+remote() { remote_with "$1" < /dev/null; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# ---- What gets deployed ----
+
+fetch_exe() {
+  if [ -n "$EXE" ]; then cp "$EXE" "$work/stage/download/TailRemote.exe"; return; fi
+  # The newest build of exactly this code. Notes may have changed since.
+  local run sha found=
+  local repo; repo=$(git -C "$root" remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
+  while read -r run sha; do
+    if git -C "$root" diff --quiet "$sha" HEAD -- . ':!*.md' ':!*.MD' ':!assist/deploy' 2>/dev/null; then found=$run; break; fi
+  done < <(gh run list -R "$repo" --workflow assist.yml --status success -L 20 --json databaseId,headSha --jq '.[]|"\(.databaseId) \(.headSha)"')
+  [ -n "$found" ] || die "No finished build of this commit. Push it and wait for the Remote Assist workflow."
+  echo "Build $found"
+  gh run download "$found" -R "$repo" -n installer-encrypted -D "$work/ci"
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$PACKAGE_KEY_FILE" \
+    -in "$work/ci/TailRemote.exe.enc" -out "$work/stage/download/TailRemote.exe"
+}
+
+upload() {
+  local arch
+  # The pages, the relay and the exe belong together, so all of them come from the commit.
+  git -C "$root" diff --quiet HEAD -- assist web || die "assist/ or web/ has changes that are not committed."
+  mkdir -p "$work/stage/download"
+  git -C "$root" archive HEAD web assist/portal | tar -x -C "$work/stage"
+  mv "$work/stage/assist/portal" "$work/stage/portal"
+  rmdir "$work/stage/assist"
+  fetch_exe
+  case $(remote 'uname -m') in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) die "The relay is not built for this kind of server." ;;
+  esac
+  (cd "$root/assist" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o "$work/stage/relay" ./relay)
+  chmod -R u=rwX,go=rX "$work/stage"
+  # Without this macOS adds files of its own.
+  COPYFILE_DISABLE=1 tar -C "$work/stage" -czf "$work/stage.tgz" relay web portal download
+  remote_with 'rm -rf "$NEW"; mkdir -m 700 "$NEW"; tar -xz --no-same-owner -C "$NEW"' < "$work/stage.tgz"
+}
+
+# Puts what was uploaded in place and keeps what was there. Restarting ends a session that is running, so
+# the relay is only restarted when it changed.
+swap() {
+  remote '
+    rm -rf "$PREV"; mkdir -m 700 "$PREV"
+    mkdir -p "$APP"; chmod 755 "$APP"
+    restart=
+    cmp -s "$NEW/relay" "$APP/relay" || restart=1
+    for part in relay web portal download; do
+      if [ -e "$APP/$part" ]; then mv "$APP/$part" "$PREV/"; fi
+      mv "$NEW/$part" "$APP/"
+    done
+    rmdir "$NEW"
+    if [ -n "$restart" ]; then restart_relay; fi'
+}
+
+rollback() {
+  remote '
+    [ -e "$PREV/relay" ] || { echo "Nothing to go back to." >&2; exit 1; }
+    restart=
+    cmp -s "$PREV/relay" "$APP/relay" || restart=1
+    for part in relay web portal download; do
+      if [ -e "$PREV/$part" ]; then rm -rf "${APP:?}/$part"; mv "$PREV/$part" "$APP/"; fi
+    done
+    rmdir "$PREV"
+    if [ -n "$restart" ]; then restart_relay; fi'
+}
+
+# From here, as a visitor sees it. Does not need the DNS record yet.
+# CURL_CA_BUNDLE names the certificate to trust if it is your own.
+get() { curl -fsS --noproxy '*' --max-time 60 --retry 3 --retry-connrefused --resolve "$DOMAIN:443:$PUBLIC_IP" "https://$DOMAIN$1"; }
+stun() {
+  perl -MIO::Socket::INET -e '
+    my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0], PeerPort => $ARGV[1], Proto => "udp") or exit 1;
+    for (1..3) {
+      $s->send(pack("nnNa12", 1, 0, 0x2112A442, "deploy-check"));
+      my ($r, $b) = ("", ""); vec($r, fileno($s), 1) = 1;
+      if (select($r, undef, undef, 1)) { $s->recv($b, 1500); exit(unpack("n", $b) == 0x0101 ? 0 : 1) }
+    }
+    exit 1' "$PUBLIC_IP" "$1"
+}
+sum() { shasum -a 256 | cut -c1-64; }
+check() {
+  local file
+  remote 'sleep 2; systemctl is-active --quiet "$NAME"' || { echo "The relay does not run." >&2; return 1; }
+  [ "$(get /download | sum)" = "$(sum < "$work/stage/download/TailRemote.exe")" ] || { echo "/download is not the new exe." >&2; return 1; }
+  for file in index.html portal.js files.js viewer.js; do
+    [ "$(get "/assist/${file#index.html}" | sum)" = "$(sum < "$work/stage/portal/$file")" ] || { echo "/assist/$file is not the new one." >&2; return 1; }
+  done
+  # Not a failure: the network this runs in may be the one that blocks UDP.
+  local port
+  for port in 3478 30140; do
+    stun "$port" || echo "Warning: no answer from UDP $port. Does the provider's firewall let in UDP 3478 and 30100-30140?" >&2
+  done
+}
+
+# ---- A new server ----
+
+install_server() {
+  remote '
+    command -v apt-get >/dev/null || { echo "Only for Debian and Ubuntu." >&2; exit 1; }
+    for f in /etc/systemd/system/$NAME.service /etc/nginx/conf.d/$NAME.conf; do
+      if [ -e "$f" ] && ! grep -q "Written by assist/deploy" "$f"; then echo "$f was not written by this script; use update." >&2; exit 1; fi
+    done
+    if ! systemctl is-active --quiet "$NAME"; then
+      used=$(ss -Hlnptu "( sport = :3478 or sport = :8790 or ( sport >= :30100 and sport <= :30140 ) )")
+      [ -z "$used" ] || { echo "Other programs use the ports it needs:" >&2; echo "$used" >&2; exit 1; }
+    fi
+    [ "$(cut -f1 /proc/sys/net/ipv4/ip_local_port_range)" -gt 30140 ] || echo "Warning: temporary ports of the system overlap 30100-30140."
+    packages="nginx"; [ -n "$CERT_DIR" ] || packages="nginx certbot"
+    export DEBIAN_FRONTEND=noninteractive
+    dpkg -s $packages >/dev/null 2>&1 || { apt-get -qq update; apt-get -qq install -y --no-install-recommends $packages >/dev/null; }
+    id "$NAME" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$NAME"
+    install -d -m 750 -o root -g "$NAME" "/etc/$NAME"'
+
+  upload
+
+  if ! remote '[ -s "/etc/$NAME/password.hash" ]'; then
+    if [ -z "${ASSIST_PASSWORD:-}" ]; then read -rsp "Password for the web page (at least 12 characters): " ASSIST_PASSWORD; echo; fi
+    printf '%s\n' "$ASSIST_PASSWORD" | remote_with '
+      umask 077
+      "$NEW/relay" -hash-password > "/etc/$NAME/.new"
+      chown root:"$NAME" "/etc/$NAME/.new"; chmod 640 "/etc/$NAME/.new"; mv "/etc/$NAME/.new" "/etc/$NAME/password.hash"'
+  fi
+
+  # Behind a cloud provider's NAT the server does not hold its public address itself.
+  local listen
+  listen=$(remote 'if ip -4 -o addr | grep -qF " $PUBLIC_IP/"; then echo "$PUBLIC_IP"; else ip -4 route get 1.1.1.1 | sed -nE "s/.* src ([0-9.]+).*/\1/p"; fi')
+  [ -n "$listen" ] || die "The server has no IPv4 address."
+  local certs=${CERT_DIR:-/etc/letsencrypt/live/$DOMAIN}
+  fill() { sed "s#@NAME@#$NAME#g; s#@DOMAIN@#$DOMAIN#g; s#@PUBLIC_IP@#$PUBLIC_IP#g; s#@LISTEN_IP@#$listen#g; s#@CERT_DIR@#$certs#g" "$here/$1"; }
+  fill relay.service | remote_with 'cat > "/etc/systemd/system/$NAME.service"; systemctl daemon-reload; systemctl enable --quiet "$NAME"'
+
+  remote '
+    if command -v ufw >/dev/null && ufw status | grep -q "^Status: active"; then
+      for rule in 80/tcp 443/tcp 3478/tcp 3478/udp 30100:30140/udp; do ufw allow "$rule" comment "remote assist" >/dev/null; done
+    fi'
+
+  if [ -z "$CERT_DIR" ]; then
+    remote '
+      mkdir -p /var/www/$NAME
+      cat > /etc/nginx/conf.d/$NAME-http.conf <<EOF
+# Written by assist/deploy/deploy.sh
+server {
+    listen 80;
+    server_name $DOMAIN;
+    location /.well-known/acme-challenge/ { root /var/www/$NAME; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+EOF
+      nginx -t 2>/dev/null; systemctl reload-or-restart nginx
+      if [ ! -e "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
+        getent ahostsv4 "$DOMAIN" | grep -qF "$PUBLIC_IP" || { echo "Point the DNS record of $DOMAIN to $PUBLIC_IP, then run install again." >&2; exit 1; }
+        certbot certonly --quiet --non-interactive --agree-tos --register-unsafely-without-email \
+          --webroot -w "/var/www/$NAME" -d "$DOMAIN" --deploy-hook "systemctl reload nginx"
+      fi'
+  fi
+  fill nginx.conf | remote_with 'cat > "/etc/nginx/conf.d/$NAME.conf"; nginx -t 2>&1 | grep -v "syntax is ok\|test is successful" || true; nginx -t 2>/dev/null; systemctl reload-or-restart nginx'
+
+  swap
+  remote 'restart_relay' # Its settings may be new even if the relay is not.
+  check || die "It is installed but does not work. A firewall of the provider must let in TCP 443 and 3478, UDP 3478 and 30100-30140."
+  echo "Ready: https://$DOMAIN"
+}
+
+case $2 in
+  install) install_server ;;
+  update)
+    remote '[ -e "$APP/relay" ]' || die "Nothing is installed there; use install."
+    upload
+    swap || { rollback; die "Went back to the version before."; }
+    check || { rollback; die "Went back to the version before."; }
+    echo "Updated: https://$DOMAIN" ;;
+  rollback) rollback; echo "Went back to the version before." ;;
+  *) die "install, update or rollback" ;;
+esac
