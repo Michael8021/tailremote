@@ -523,7 +523,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         if (hostSingle) CloseHandle(hostSingle);
         return 0;
     }
-    tv::ensureDefaultLaunchAtLogin();
+    // Fork: a downloaded exe is often for one session only, so it starts at login only if asked to.
+    if (tv::updater::isInstalledBuild()) tv::ensureDefaultLaunchAtLogin();
 
     taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};

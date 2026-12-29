@@ -171,6 +171,9 @@ try {
         `web client file ${file || 'index.html'}`);
       assert(size > 1000, `web client file ${file} is cut short`);
     }
+    // Only an installed app starts at login without being asked; the web client above answers after that is decided.
+    const run = spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'TailRemote'], { encoding: 'utf8' });
+    assert(run.status === 1, 'the portable app starts at login: ' + run.stdout);
     shot('0-tailscale');
     ui('press', 'TabAssist');
     ui('wait', 'AssistPrimary', label.get);
