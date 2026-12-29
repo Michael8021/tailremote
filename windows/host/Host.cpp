@@ -117,6 +117,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     if (assist) {
         state.directCfg = DirectConfig{true, 0, assist->token};
         state.rtc.setStunServer(assist->stunIp, assist->stunPort, assist->stunAltPort, assist->detour, assist->openPort);
+        state.rtc.setFiles(assist->openFiles);
     }
     // Display modes changed through the regular host are not an assist session's to restore.
     state.restorePending = state.physicalModes && !assist;

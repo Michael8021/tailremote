@@ -221,9 +221,14 @@ void tailrtc_sctp_dc_open_cb(void *ctx, uint16_t stream_id, const char *label)
 void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                             const uint8_t *data, size_t len)
 {
-    (void)stream_id;
     (void)ppid;
     tailrtc_t *rtc = (tailrtc_t *)ctx;
+    if (rtc && tailrtc_sctp_is_bulk_stream(rtc->sctp, stream_id)) {
+        if (rtc->config.on_bulk_message && !atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
+            rtc->config.on_bulk_message(rtc->config.user_data, data, len);
+        }
+        return;
+    }
     if (!rtc || !rtc->config.on_datachannel_message ||
         atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
         return;

@@ -237,7 +237,7 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 		switch name {
 		case "state":
 			s.serveState(w, r)
-		case "", "portal.js", "portal.css", "viewer.js":
+		case "", "portal.js", "portal.css", "files.js", "viewer.js":
 			if name == "" {
 				name = "index.html"
 			}
@@ -294,6 +294,13 @@ func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
 	s.hub.mu.Lock()
 	out := map[string]string{"state": "login"}
 	if v := s.viewerLocked(r); v != nil {
+		// The desktop page asks all the time, so a login does not run out during a session.
+		if now := s.hub.now(); v.agent != nil && v.agent.state == stateActive && v.until.Sub(now) < viewerLifetime-time.Minute {
+			v.until = now.Add(viewerLifetime)
+			if c, err := r.Cookie(cookieName); err == nil {
+				s.setCookie(w, c.Value)
+			}
+		}
 		out["state"] = "ready"
 		if v.reason != "" {
 			out["reason"] = v.reason
@@ -322,11 +329,15 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, password string) 
 	s.hub.mu.Lock()
 	s.viewers[hashKey(token)] = &viewer{until: s.hub.now().Add(viewerLifetime)}
 	s.hub.mu.Unlock()
+	s.setCookie(w, token)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *server) setCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		Secure: strings.HasPrefix(s.cfg.origin, "https://"), MaxAge: int(viewerLifetime.Seconds()),
 	})
-	writeJSON(w, http.StatusOK, struct{}{})
 }
 
 func (s *server) connect(w http.ResponseWriter, r *http.Request, code string) {
@@ -410,7 +421,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self'; "+
 		"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; "+
 		"form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
-	fmt.Fprintf(w, "%s<script nonce=\"%s\">window.__trAssist=%s</script><script src=\"/assist/viewer.js\"></script>%s", page[:head], nonce, settings, page[head:])
+	fmt.Fprintf(w, "%s<script nonce=\"%s\">window.__trAssist=%s</script><script src=\"/assist/files.js\"></script><script src=\"/assist/viewer.js\"></script>%s", page[:head], nonce, settings, page[head:])
 }
 
 func serveFile(w http.ResponseWriter, r *http.Request, name string) {

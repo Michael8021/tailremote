@@ -1,9 +1,13 @@
 /* Test peer: answers SDP offers with the real TailRTC engine and streams a looped H.264 file.
  * usage: enginehost <stun-ip> <stun-port> <stun-alt-port> <host-ip> <file.h264> <fps>
  * With TR_GATEWAY set, it asks that router to open its port.
+ * With TR_FILES set, messages of the "files" channel go to and from that loopback port, each with
+ * its length (4 bytes, big endian) in front.
  * Each offer on stdin and each answer on stdout ends with a NUL. Later offers restart ICE. */
 #include "tailrtc.h"
 #include "RouterPort.h"
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +20,31 @@ static volatile int want_key;
 static void on_dc(void *u, const uint8_t *d, size_t n) {
     (void)u;
     fprintf(stderr, "input %zu bytes %.*s\n", n, (int)(n < 60 ? n : 60), d[0] >= 32 ? (const char *)d : "(binary)");
+}
+static int files = -1;
+/* The app has its own memory for what arrives; here the loopback connection's is enough. */
+static int write_all(const uint8_t *d, size_t n) {
+    while (n > 0) {
+        ssize_t k = write(files, d, n);
+        if (k <= 0) return 0;
+        d += k;
+        n -= (size_t)k;
+    }
+    return 1;
+}
+static int read_all(uint8_t *d, size_t n) {
+    while (n > 0) {
+        ssize_t k = read(files, d, n);
+        if (k <= 0) return 0;
+        d += k;
+        n -= (size_t)k;
+    }
+    return 1;
+}
+static void on_bulk(void *u, const uint8_t *d, size_t n) {
+    (void)u;
+    uint32_t size = htonl((uint32_t)n);
+    if (write_all((const uint8_t *)&size, 4)) write_all(d, n);
 }
 static void on_up(void *u) { (void)u; fprintf(stderr, "connected\n"); }
 static void on_down(void *u) { (void)u; gone = 1; }
@@ -64,6 +93,30 @@ static void print_answer(void) {
     putchar(0);
     fflush(stdout);
 }
+static void *send_files(void *u) {
+    static uint8_t message[65536];
+    uint32_t size;
+    while (read_all((uint8_t *)&size, 4) && (size = ntohl(size)) <= sizeof(message) && read_all(message, size)) {
+        int rc;
+        while ((rc = tailrtc_send_bulk(rtc, message, size)) == -3) usleep(2000);
+        if (rc != 0) fprintf(stderr, "files: send %d\n", rc);
+    }
+    return u;
+}
+static void open_files(void) {
+    const char *port = getenv("TR_FILES");
+    if (!port) return;
+    struct sockaddr_in to = {0};
+    to.sin_family = AF_INET;
+    to.sin_port = htons((uint16_t)atoi(port));
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int one = 1;
+    files = socket(AF_INET, SOCK_STREAM, 0);
+    if (connect(files, (struct sockaddr *)&to, sizeof(to)) != 0) exit(6);
+    setsockopt(files, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    pthread_t sender;
+    pthread_create(&sender, NULL, send_files, NULL);
+}
 static void *later_offers(void *u) {
     while (read_offer()) {
         find_public_address(1000);
@@ -81,12 +134,14 @@ int main(int argc, char **argv) {
     if (!read_offer()) return 2;
     tailrtc_config_t cfg = {0};
     cfg.on_datachannel_message = on_dc;
+    cfg.on_bulk_message = on_bulk;
     cfg.on_connected = on_up;
     cfg.on_disconnected = on_down;
     cfg.on_request_keyframe = on_key;
     cfg.max_bitrate_bps = 20000000;
     rtc = tailrtc_create(&cfg);
     if (!rtc) return 3;
+    open_files();
     find_public_address(1500);
     open_router_port();
     ips[0] = argv[4];

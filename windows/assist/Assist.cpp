@@ -1,4 +1,5 @@
 #include "AssistDetour.h"
+#include "AssistFiles.h"
 #include "AssistRouter.h"
 #include "AssistTunnel.h"
 #include "Assist.h"
@@ -86,7 +87,12 @@ public:
             assist.openPort = [router](uint16_t enginePort, const std::string& publicIp, uint16_t publicPort) {
                 return std::make_unique<RouterPort>(router, enginePort, publicIp, publicPort);
             };
-            assist.listening = ready;
+            std::atomic<uint16_t> port{0};
+            assist.openFiles = [&](Rtc::SendFile send) { return std::make_unique<Files>(port, token_, std::move(send)); };
+            assist.listening = [&](int listening) {
+                port = static_cast<uint16_t>(listening);
+                ready(listening);
+            };
             assist.sessionsChanged = sessions;
             HostTestOptions options;
             options.assist = &assist;

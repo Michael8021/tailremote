@@ -70,6 +70,10 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
             sendBinary(frame.data(), frame.size());
     });
     cfg.on_datachannel_message = &Session::onDataChannelMessageCb;
+    if (rtc_.openFiles_) {
+        files_ = rtc_.openFiles_([this](const std::string& message) { return sendFile(message); });
+        cfg.on_bulk_message = &Session::onBulkMessageCb;
+    }
     cfg.min_bitrate_bps = 300000u;
     cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
     cfg.mtu = 1200u;
@@ -89,6 +93,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 Session::~Session() {
     closeSession();
     if (textFocus_) textFocus_->stop();
+    if (files_) files_->stop();
     const bool hadTransport = (transport_ != nullptr);
     if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
@@ -102,6 +107,7 @@ Session::~Session() {
         tailrtc_destroy(transport_);
         transport_ = nullptr;
     }
+    files_.reset();
     textFocus_.reset();
     input_.close();
     if (timerPeriodActive_) {
@@ -158,6 +164,20 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
     auto* self = static_cast<Session*>(ud);
     if (label && std::strcmp(label, "mouse") == 0) return;
     self->dcOpen_.store(true, std::memory_order_release);
+}
+
+void Session::onBulkMessageCb(void* ud, const uint8_t* data, size_t len) {
+    auto* self = static_cast<Session*>(ud);
+    if (!self->closed_.load(std::memory_order_acquire)) self->files_->receive(data, len);
+}
+
+bool Session::sendFile(const std::string& message) {
+    while (transport_ && !closed_.load(std::memory_order_acquire)) {
+        const int rc = tailrtc_send_bulk(transport_, reinterpret_cast<const uint8_t*>(message.data()), message.size());
+        if (rc != -3) return rc == 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
 }
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {

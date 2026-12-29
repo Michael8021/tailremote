@@ -96,7 +96,7 @@ wait
 for i in "${!names[@]}"; do
   if [ -e "$work/$i.passed" ]; then
     echo "PASS ${names[i]}"
-    grep firstFrameMs "$work/$i.log"
+    grep '^{' "$work/$i.log"
   else
     failed=1
     echo "FAIL ${names[i]}"

@@ -24,10 +24,15 @@
       resolve();
     };
     const check = ({ candidate }) => {
+      // The public address takes no longer than the relay, unless UDP is blocked and it never comes.
+      if (candidate?.type === 'relay' && !seen.has('relay')) {
+        clearTimeout(timer);
+        timer = setTimeout(done, 1000);
+      }
       if (candidate) seen.add(candidate.type);
       if (!candidate || enough(seen)) done();
     };
-    const timer = setTimeout(done, restarted ? 1500 : 4000);
+    let timer = setTimeout(done, restarted ? 1500 : 4000);
     pc.addEventListener('icecandidate', check);
   });
 
@@ -106,8 +111,9 @@
     if (input === '/api/offer') {
       const pc = latest;
       asked = { pc, at: Date.now() };
-      const { sessionID, iceRestart } = await response.clone().json();
+      const { sessionID, iceRestart, files } = await response.clone().json();
       session = iceRestart ? { pc, id: sessionID } : null;
+      window.__trFiles?.use(files ? pc : null, async () => await isRelayed(pc) === false);
       return response;
     }
     // The host reports the Tailscale path, which these sessions do not use. Fill in the real one
@@ -152,10 +158,12 @@
     if (relayOnly || switching || !current || document.hidden || now - lastSearch < wait ||
         current.pc.connectionState !== 'connected') return;
     current.since ??= now;
-    if (now - current.since < 12000) return; // The first attempt is still running.
+    // The first attempt is still running. But where every destination sees another port it had none to
+    // go by, and guessing the next ones starts here.
+    if (now - current.since < (publicPorts(current.pc.currentLocalDescription) > 1 ? 2000 : 12000)) return;
     lastSearch = now;
-    switching = findDirect(current).catch(() => { if (session === current) session = null; })
-      .finally(() => { switching = null; });
+    // A failed request may work the next time.
+    switching = findDirect(current).catch(() => {}).finally(() => { switching = null; });
   }
   if (Native) {
     setInterval(search, 1000, 15000);

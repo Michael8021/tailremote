@@ -12,6 +12,7 @@ struct AssistOptions {
     uint16_t stunAltPort = 0;
     Rtc::Detour detour;
     Rtc::OpenPort openPort;
+    Rtc::OpenFiles openFiles;
     std::function<void(int)> listening;
     std::function<void(bool)> sessionsChanged;
 };

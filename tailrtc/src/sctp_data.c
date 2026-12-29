@@ -1,5 +1,6 @@
 #include "sctp_internal.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static void sctp_advance_in_ssn(tailrtc_sctp_t *sctp, uint16_t stream_id, uint16_t completed_ssn)
@@ -56,8 +57,10 @@ void sctp_send_sack(tailrtc_sctp_t *sctp)
     chunk[1] = 0u;
     sctp_wr_be16(chunk + 2, (uint16_t)clen);
     sctp_wr_be32(chunk + 4, sctp->peer_cum_tsn);
-    uint32_t rwnd = sctp->rx_buffered < SCTP_RX_RWND ? SCTP_RX_RWND - sctp->rx_buffered : 0;
-    if (rwnd > UINT16_MAX - span) rwnd = UINT16_MAX - span;
+    uint32_t rwnd = sctp->rx_buffered < sctp->rx_window ? sctp->rx_window - sctp->rx_buffered : 0;
+    /* Even one-byte messages then stay within the 16-bit gap offsets. The bulk window is larger; what
+     * does not fit is not acknowledged and comes again. */
+    if (!sctp->bulk && rwnd > UINT16_MAX - span) rwnd = UINT16_MAX - span;
     sctp_wr_be32(chunk + 8, rwnd);
     sctp_wr_be16(chunk + 12, gap_count);
     sctp_wr_be16(chunk + 14, dup_count);
@@ -158,6 +161,7 @@ static sctp_tx_chunk_t *sctp_alloc_tx_chunk(tailrtc_sctp_t *sctp,
     c->sent = 0u;
     c->sacked = 0u;
     c->miss_indications = 0u;
+    c->rtx = 0u;
     c->send_ms = 0u;
     sctp->tx_head++;
     return c;
@@ -207,25 +211,25 @@ int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
     return 0;
 }
 
-void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms)
+static void sctp_drain_queue(tailrtc_sctp_t *sctp, sctp_tx_queue_t *q, int is_bulk, uint64_t now_ms)
 {
-    if (sctp->state != SCTP_STATE_ESTABLISHED) {
-        return;
-    }
-
     for (;;) {
+        /* Bulk data waits here, not in the chunk ring, so that anything else overtakes it. */
+        if (is_bulk && sctp->tx_next_send != sctp->tx_head) {
+            break;
+        }
         sctp_tx_msg_desc_t desc;
         tailrtc_mutex_lock(&sctp->tx_msg_lock);
-        if (sctp->tx_msg_tail == sctp->tx_msg_head) {
+        if (q->msg_tail == q->msg_head) {
             tailrtc_mutex_unlock(&sctp->tx_msg_lock);
             break;
         }
-        desc = sctp->tx_msgs[sctp->tx_msg_tail % SCTP_TX_MSG_RING_CAP];
+        desc = q->msgs[q->msg_tail % SCTP_TX_MSG_RING_CAP];
 
         uint32_t eff_len = desc.len == 0u ? 1u : desc.len;
         uint32_t n_chunks = (eff_len + SCTP_MAX_CHUNK_PAYLOAD - 1u) / SCTP_MAX_CHUNK_PAYLOAD;
         uint32_t used = sctp->tx_head - sctp->tx_tail;
-        if (used + n_chunks > SCTP_TX_WINDOW) {
+        if (used + n_chunks > (is_bulk ? SCTP_BULK_TX_CHUNKS : SCTP_TX_WINDOW)) {
             tailrtc_mutex_unlock(&sctp->tx_msg_lock);
             break;
         }
@@ -251,21 +255,50 @@ void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms)
                 uint32_t bpos = (desc.buf_offset + off) % SCTP_TX_MSG_BUF_CAP;
                 uint32_t first = SCTP_TX_MSG_BUF_CAP - bpos;
                 if (first >= clen) {
-                    memcpy(c->data, sctp->tx_msg_buf + bpos, clen);
+                    memcpy(c->data, q->buf + bpos, clen);
                 } else {
-                    memcpy(c->data, sctp->tx_msg_buf + bpos, first);
-                    memcpy(c->data + first, sctp->tx_msg_buf, clen - first);
+                    memcpy(c->data, q->buf + bpos, first);
+                    memcpy(c->data + first, q->buf, clen - first);
                 }
                 off += clen;
             }
         }
 
-        sctp->tx_buf_tail += desc.len;
-        sctp->tx_msg_tail++;
+        q->buf_tail += desc.len;
+        q->msg_tail++;
         tailrtc_mutex_unlock(&sctp->tx_msg_lock);
 
         sctp_flush_tx(sctp, now_ms);
     }
+}
+
+void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms)
+{
+    if (sctp->state != SCTP_STATE_ESTABLISHED) {
+        return;
+    }
+    sctp_drain_queue(sctp, &sctp->tx_queue, 0, now_ms);
+    if (sctp->bulk) {
+        sctp_drain_queue(sctp, &sctp->bulk->tx_queue, 1, now_ms);
+    }
+}
+
+/* The peer wants to move files: the window that is plenty for input would allow it only a few
+ * hundred kilobytes a second over a long way. */
+static void sctp_open_bulk(tailrtc_sctp_t *sctp, uint16_t stream_id)
+{
+    if (!sctp->bulk) {
+        sctp_bulk_t *bulk = (sctp_bulk_t *)calloc(1, sizeof(*bulk));
+        if (!bulk) return;
+        _Static_assert(sizeof(bulk->rx_ooo) >= sizeof(sctp->rx_ooo_small), "holds what has arrived");
+        memcpy(bulk->rx_ooo, sctp->rx_ooo, sctp->rx_used);
+        sctp->rx_ooo = bulk->rx_ooo;
+        sctp->rx_ooo_cap = (uint32_t)sizeof(bulk->rx_ooo);
+        sctp->rx_window = SCTP_BULK_RWND;
+        sctp->bulk = bulk;
+    }
+    atomic_store_explicit(&sctp->bulk_stream_id_atomic, stream_id, memory_order_release);
+    atomic_store_explicit(&sctp->bulk_open_atomic, 1, memory_order_release);
 }
 
 static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
@@ -292,7 +325,9 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                         sctp->bulk_streams |= UINT64_C(1) << stream_id;
                     }
                 }
-                if (strcmp(label, "mouse") != 0) {
+                if (strcmp(label, "files") == 0) {
+                    sctp_open_bulk(sctp, stream_id);
+                } else if (strcmp(label, "mouse") != 0) {
                     if (!atomic_load_explicit(&sctp->dc_open_atomic, memory_order_acquire) ||
                         strcmp(label, "input") == 0) {
                         atomic_store_explicit(&sctp->dc_stream_id_atomic, stream_id, memory_order_release);
@@ -390,7 +425,7 @@ static void sctp_deliver_ordered_chunk(tailrtc_sctp_t *sctp,
 static int sctp_buffer_chunk(tailrtc_sctp_t *sctp, sctp_rx_ooo_t record, const uint8_t *payload)
 {
     size_t size = sizeof(record) + record.len;
-    if (size > sizeof(sctp->rx_ooo) - sctp->rx_used) return 0;
+    if (size > sctp->rx_ooo_cap - sctp->rx_used) return 0;
     size_t pos = sctp->rx_used;
     if (sctp->rx_ooo_count && sctp_tsn_lt(record.tsn, sctp->rx_high_tsn)) {
         pos = 0;
@@ -586,6 +621,26 @@ void sctp_handle_forward_tsn(tailrtc_sctp_t *sctp,
     sctp_request_sack(sctp);
 }
 
+void sctp_note_rtt(tailrtc_sctp_t *sctp, uint64_t rtt_ms)
+{
+    if (sctp->srtt_ms == 0u) {
+        sctp->srtt_ms = rtt_ms ? rtt_ms : 1u;
+        sctp->rttvar_ms = rtt_ms / 2u;
+        return;
+    }
+    uint64_t off = rtt_ms > sctp->srtt_ms ? rtt_ms - sctp->srtt_ms : sctp->srtt_ms - rtt_ms;
+    sctp->rttvar_ms = (3u * sctp->rttvar_ms + off) / 4u;
+    sctp->srtt_ms = (7u * sctp->srtt_ms + rtt_ms + 4u) / 8u;
+    if (sctp->srtt_ms == 0u) sctp->srtt_ms = 1u;
+}
+
+uint64_t sctp_base_rto_ms(const tailrtc_sctp_t *sctp)
+{
+    uint64_t spread = 4u * sctp->rttvar_ms;
+    uint64_t rto = sctp->srtt_ms + (spread < 100u ? 100u : spread);
+    return rto < 200u ? 200u : rto > 1000u ? 1000u : rto;
+}
+
 void sctp_handle_sack(tailrtc_sctp_t *sctp,
                       const uint8_t *body,
                       size_t body_len,
@@ -613,6 +668,8 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
 
     /* Advance cumulative ack tail */
     uint32_t newly_acked_bytes = 0u;
+    uint32_t newly_acked_chunks = 0u;
+    uint64_t rtt_from_ms = 0u;
     int cum_advanced = 0;
     while (sctp->tx_tail != sctp->tx_next_send) {
         sctp_tx_chunk_t *c = &sctp->tx_chunks[sctp->tx_tail & SCTP_TX_MASK];
@@ -626,9 +683,18 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
                 sctp->flight_bytes = 0u;
             }
             newly_acked_bytes += c->len;
+            newly_acked_chunks++;
+            rtt_from_ms = c->rtx ? 0u : c->send_ms;
         }
         sctp->tx_tail++;
         cum_advanced = 1;
+    }
+    /* One packet alone may be acknowledged late on purpose, so it only gives a first idea of the way. */
+    if ((newly_acked_chunks >= 2u || sctp->srtt_ms == 0u) && rtt_from_ms != 0u && now_ms >= rtt_from_ms) {
+        sctp_note_rtt(sctp, now_ms - rtt_from_ms);
+    }
+    if (sctp->in_recovery && sctp_tsn_le(sctp->recover_tsn, cum_tsn)) {
+        sctp->in_recovery = 0;
     }
 
     /* RFC 9260 §6.2: mark previously gap-acked slots as pending re-confirmation (2)
@@ -653,9 +719,20 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         if (sctp_tsn_lt(highest_gap_tsn, hi)) {
             highest_gap_tsn = hi;
         }
-        for (uint32_t idx = sctp->tx_tail; idx != sctp->tx_next_send; idx++) {
+        if (sctp->tx_tail == sctp->tx_next_send) {
+            continue;
+        }
+        /* The ring holds consecutive TSNs, so the block says where it starts. */
+        uint32_t skip = lo - sctp->tx_chunks[sctp->tx_tail & SCTP_TX_MASK].tsn;
+        if (skip >= sctp->tx_next_send - sctp->tx_tail) {
+            skip = 0u;
+        }
+        for (uint32_t idx = sctp->tx_tail + skip; idx != sctp->tx_next_send; idx++) {
             sctp_tx_chunk_t *c = &sctp->tx_chunks[idx & SCTP_TX_MASK];
-            if (sctp_tsn_le(lo, c->tsn) && sctp_tsn_le(c->tsn, hi)) {
+            if (sctp_tsn_gt(c->tsn, hi)) {
+                break;
+            }
+            if (sctp_tsn_le(lo, c->tsn)) {
                 if (c->sacked == 0u) {
                     if (sctp->flight_bytes >= c->len) {
                         sctp->flight_bytes -= c->len;
@@ -691,7 +768,17 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
             if (!c->sacked && sctp_tsn_lt(c->tsn, highest_gap_tsn)) {
                 c->miss_indications++;
                 if (c->miss_indications == 3u) {
+                    if (!sctp->in_recovery) {
+                        sctp->in_recovery = 1;
+                        sctp->recover_tsn = sctp->tx_chunks[(sctp->tx_next_send - 1u) & SCTP_TX_MASK].tsn;
+                        sctp->ssthresh = sctp->cwnd / 10u * 7u;
+                        if (sctp->ssthresh < 4u * SCTP_MAX_CHUNK_PAYLOAD) {
+                            sctp->ssthresh = 4u * SCTP_MAX_CHUNK_PAYLOAD;
+                        }
+                        sctp->cwnd = sctp->ssthresh;
+                    }
                     (void)sctp_send_data_chunk(sctp, c);
+                    c->rtx = 1u;
                     c->send_ms = now_ms;
                     fast_rtx_budget--;
                 }
@@ -699,12 +786,12 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
         }
     }
 
-    /* Grow cwnd on acked bytes */
-    if (newly_acked_bytes > 0) {
+    /* Grow cwnd on acked bytes; beyond ssthresh by one chunk per window */
+    if (newly_acked_bytes > 0 && !sctp->in_recovery) {
         if (sctp->cwnd < sctp->ssthresh) {
             sctp->cwnd += newly_acked_bytes;
         } else {
-            sctp->cwnd += SCTP_MAX_CHUNK_PAYLOAD;
+            sctp->cwnd += (uint32_t)((uint64_t)SCTP_MAX_CHUNK_PAYLOAD * newly_acked_bytes / sctp->cwnd) + 1u;
         }
         if (sctp->cwnd > SCTP_DEFAULT_RWND) {
             sctp->cwnd = SCTP_DEFAULT_RWND;
@@ -713,9 +800,9 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
 
     if (sctp->tx_tail == sctp->tx_next_send) {
         sctp->t3_active = 0;
-        sctp->rto_ms = 200ULL;
+        sctp->rto_ms = sctp_base_rto_ms(sctp);
     } else if (cum_advanced) {
-        sctp->rto_ms = 200ULL;
+        sctp->rto_ms = sctp_base_rto_ms(sctp);
         sctp->t3_active = 1;
         sctp->t3_expire_ms = now_ms + sctp->rto_ms;
     }

@@ -23,6 +23,8 @@ typedef struct tailrtc_config_s {
     void (*on_target_bitrate)(void *user_data, uint32_t bitrate_bps);
     void (*on_datachannel_open)(void *user_data, const char *label);
     void (*on_datachannel_message)(void *user_data, const uint8_t *data, size_t len);
+    /* What arrives on the DataChannel named "files". Runs on the I/O thread, so it must not block. */
+    void (*on_bulk_message)(void *user_data, const uint8_t *data, size_t len);
     uint32_t max_bitrate_bps;
     uint32_t min_bitrate_bps;
     uint16_t mtu;
@@ -146,6 +148,11 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
  */
 int tailrtc_send_datachannel(tailrtc_t *rtc, const char *utf8, size_t len);
 int tailrtc_send_datachannel_binary(tailrtc_t *rtc, const uint8_t *data, size_t len);
+/*
+ * The same for the DataChannel named "files", behind everything else. Returns -3 while its queue is
+ * full; try again a little later.
+ */
+int tailrtc_send_bulk(tailrtc_t *rtc, const uint8_t *data, size_t len);
 
 #define TAILRTC_AUDIO_MAX_PAYLOAD 1200u
 

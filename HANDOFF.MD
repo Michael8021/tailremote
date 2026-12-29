@@ -13,11 +13,12 @@
 | `windows/assist` | 协助控制器（`Assist.cpp`，在 host 进程里）、隧道、协助文案 |
 | `windows/panel` | 主界面多一个“远程协助”标签，沿用原卡片样式；只通过本机 `/api/assist` 和 host 通信 |
 | `assist/relay/detour.go`、`windows/assist/AssistDetour.cpp` | 对方网络封 UDP 时，媒体改走 WebSocket |
+| `assist/portal/files.js`、`windows/assist/AssistFiles.cpp`、`AssistBridge.cpp` | 直连时文件不经过 VPS；`AssistBridge` 也是 VPS 隧道用的流转发 |
 | `windows/assist/RouterPort.c`、`AssistRouter.cpp` | 请对方家里的路由器临时开端口（UPnP） |
 | `tailrtc/src/ice_srflx.c` | 用媒体 socket 查询公网地址，会话中也能重查 |
 | `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端 |
 
-对上游文件的改动只有：`tailrtc` 的 CMake、头文件、`tailrtc.c`、`tailrtc_transport.c`，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderFrame.cpp`、`media/EncoderSelection.cpp/h`、`HostSessionRoutes.cpp`、`panel/*`。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
+对上游文件的改动只有：`tailrtc` 的 CMake、头文件、`tailrtc.c`、`tailrtc_transport.c`、`tailrtc_send.c`、`sctp.c`、`sctp_data.c`，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderFrame.cpp`、`media/EncoderSelection.cpp/h`、`HostSessionRoutes.cpp`、`panel/*`。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
 
 ## 分支
 
@@ -55,13 +56,19 @@
 - 免安装版面板每次启动后首次点“获取连接码”时，检查当前 exe 有没有 UDP 放行规则 `TailRemote Assist (UDP)`（所有网络、任何来源，和原版安装版的规则一样）。缺失或 exe 换了目录，就用独立的 `--sync-assist-firewall` 请求 UAC；取消也能用，只是更可能走中转。以前只放行专用网络的本地子网，但端口猜中后包来自没见过的端口，会被 Windows 防火墙丢掉，所以放宽；旧规则 `TailRemote Assist (Private LAN UDP)` 在提权时顺手删除。引擎只理会带本次会话 ICE 密码签名的包。不可调用原版 --sync-firewall 代替，它还会放行直连 TCP。验证用新目录，避免旧规则掩盖问题；CI 由 `assist/e2e/firewall.ps1` 在干净 Windows 上验证。
 - 六位码协助浮窗里的 Peer relay 指 WebRTC TURN。排查时看浏览器选中的 ICE 地址对和局域网候选的收发记录。代理分流的 DIRECT 只决定出站路径，Tailscale 的 ping 和 DERP 状态也不能证明协助媒体走哪条路。
 - 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。关掉代理后最多约 15 秒会自动切到直连。
-- 走中转时自动找直连：`viewer.js` 每 15 秒做一次不带中转的 ICE restart，引擎保留旧路径和旧凭据，新路径通了才切。找不到时画面不受影响，也不占用 TURN。host 在 `/api/offer` 的回答里带 `iceRestart: true` 才会这样做，旧版 exe 不受影响。重协商借用原版的 `/api/sessions/{id}/audio`。端到端测试用 `--find-direct`，需要本机环境可以打洞，不要用改写首个 offer 的地址来模拟“只有中转”，那样中转也不通。
+- 走中转时自动找直连：`viewer.js` 从第 12 秒起（控制端网络换端口时从第 2 秒起）每 15 秒做一次不带中转的 ICE restart，引擎保留旧路径和旧凭据，新路径通了才切。找不到时画面不受影响，也不占用 TURN。host 在 `/api/offer` 的回答里带 `iceRestart: true` 才会这样做，旧版 exe 不受影响。重协商借用原版的 `/api/sessions/{id}/audio`。端到端测试用 `--find-direct`，需要本机环境可以打洞，不要用改写首个 offer 的地址来模拟“只有中转”，那样中转也不通。
 - 跨网打洞不能让对方电脑先把包发到控制端的 NAT：很多 NAT（移动网络实测如此）收到没发过包的对端来包后，会给控制端换一个外网端口，之前报的地址就失效，只能走中转。引擎前 4 秒的探测只用 TTL 4，刚好打开自己这边的 NAT；之后恢复正常 TTL。中转先连上也要继续探测直连地址（共 12 秒），否则切不过去。同一局域网和本机测试发现不了这个问题，改 ICE 后要真的跨网测。
 - 对方网络封 UDP 时，直连和 TURN 都用不了，因为 host 端只会发 UDP。STUN 1.5 秒没回应，host 就用连接密钥再开一条 WebSocket（同一个 `/assist/agent` 地址，首条消息 `type: media`），relay 分给它一个 UDP 端口，写进回答里当优先级最低的 `typ relay` 候选。每个数据报前面有 1 字节对端编号，两端实现要一起改：`detour.go`、`AssistDetour.cpp`、`devhost/detour.go`。本机引擎只看到回环地址，不用改引擎。
 - 控制端也没有 UDP 时，TURN 要能把包发给 relay 自己的公网 IP。权限检查只看得到 IP，看不到端口，所以在 `relayConn.WriteTo` 里再按端口放行，只准发给这种 host 端口。不要放宽这里，否则又成了访问 VPS 内部服务的跳板。
 - STUN 有两个端口（3478 和 30140，后者写死在 exe 里）。两次查到的外网端口不同，说明这一侧的网络每连一个地址就换端口。host 把两个地址都写进回答，`viewer.js` 靠候选的数量判断原因：没有是 UDP 被封，两个是限制直连。所以路由器端口的候选写成 `typ host`，不能写成 srflx。
 - 请路由器开端口（UPnP）只在被控端做，全自动，浏览器做不到也不需要。`RouterPort.c` 是协议，`AssistRouter.cpp` 管时机：打开协助时找路由器，每次会话开一个端口，结束就关；租期 600 秒，中途续，程序崩了也会自己过期。只接受默认网关自己的回答；只支持永久规则的路由器（错误 725）不动它；路由器的外网 IP 和 STUN 查到的不同（运营商还有一层 NAT）时不开。找路由器的线程没人等它，等它会拖慢退出，下一次启动会失败。
 - 猜端口：控制端网络换端口但按顺序往上数时，`viewer.js` 每轮找直连先查出当前数到几，在 offer 里加一行 `a=x-ports:<ip> <首>-<末>`，引擎 `tailrtc_open_toward` 朝这些端口各发一个 TTL 4 的包，只打开自己这边的路由器和防火墙，到不了对方网络，不像扫端口。每轮最多 512 个。端口随机变、对方路由器也不能开端口时，仍然只能中转。
+- 文件直传：直连时 `files.js` 接管网页的上传请求和下载链接，经画面那条连接里名为 `files` 的 DataChannel 传，host 再转给自己的本机 HTTP 服务，所以文件名、目录、权限逻辑和原来完全一样，host 只接受上传和下载这两种请求。走中转、旧版 exe、或直传中途断掉时，自动改走 VPS。内容已全部发出但没等到确认时报错，不重传，避免出现两份。超过 1 GB 的下载走 VPS，因为要先在浏览器里拼好。
+- 引擎的收包窗口平时只有 8 KB，够键鼠用；`files` 通道打开时才换成 256 KB，并另设排在键鼠和剪贴板之后的发送队列。收到数据的回调在收发线程上，不能等磁盘，所以由每条流 1 MB 的额度限速。host 的磁盘读写仍受原版 `TransferPacer` 控制，画面变卡时会自动让路。
+- 引擎不会处理“关闭 DataChannel”，浏览器等不到回应会断开整条连接。`files.js` 里不要调用 `channel.close()`。
+- SCTP 重传超时原来固定 200 毫秒，往返超过 200 毫秒的线路会一直误判丢包、速度减半；现在按实测往返时间算。改动在 `sctp.c`、`sctp_data.c`，测试在 `tests/sctp/bulk.c`，用带延迟、限速和丢包的模拟线路。
+- Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
+- 登录 12 小时有效，会话进行中由 `/assist/state` 轮询自动续期，Cookie 和服务端记录要一起续。
 - ICE restart 之后 `iceGatheringState` 可能还停在上一轮的 `complete`，直接返回会发出不带地址的 offer。`gathered(pc, enough, true)` 会忽略这个旧状态。
 - Windows 上 UDP 包 TTL 耗尽会让之后的 `recvfrom` 报 `WSAENETRESET`，引擎用 `SIO_UDP_NETRESET` 关掉了。
 - 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、counting（按顺序换端口）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。

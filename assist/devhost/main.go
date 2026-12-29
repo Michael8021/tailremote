@@ -57,7 +57,8 @@ func main() {
 	}
 	l := listener{make(chan net.Conn, tunnel.MaxStreams)}
 	m := tunnel.New(func(b []byte) error { return write(websocket.MessageBinary, b) })
-	m.Accept = func(c net.Conn) { l.conns <- c }
+	m.Accept = func(c net.Conn, _ []byte) { l.conns <- c }
+	filesPort := serveFiles(l, token)
 
 	reply := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -120,6 +121,7 @@ func main() {
 		}
 		cmd := exec.Command(*engine, *stunIP, *stunPort, *stunAlt, *hostIP, *video, "60")
 		cmd.Stderr = os.Stderr
+		cmd.Env = append(os.Environ(), "TR_FILES="+filesPort)
 		stdin, inErr := cmd.StdinPipe()
 		stdout, outErr := cmd.StdoutPipe()
 		if inErr != nil || outErr != nil || cmd.Start() != nil {
@@ -133,8 +135,10 @@ func main() {
 			return
 		}
 		go func() { log.Print("engine exit: ", cmd.Wait()) }()
-		reply(w, map[string]any{"sessionID": "s1", "sdp": sdp, "iceRestart": true})
+		reply(w, map[string]any{"sessionID": "s1", "sdp": sdp, "iceRestart": true, "files": true})
 	})
+	h.HandleFunc("POST /api/files/upload", receiveFile)
+	h.HandleFunc("GET /api/files/download", sendFile)
 	h.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { reply(w, map[string]any{}) })
 	go func() {
 		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

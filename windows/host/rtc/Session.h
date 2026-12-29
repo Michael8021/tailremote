@@ -34,6 +34,17 @@ struct Rtc {
         virtual std::string candidate(int waitMs) = 0; // The SDP line for it, or nothing.
     };
     using OpenPort = std::function<std::unique_ptr<PublicPort>(uint16_t enginePort, const std::string& publicIp, uint16_t publicPort)>;
+    // Files over the session's own connection. The link gets what the viewer sends, on a thread that
+    // must not wait, and answers with send(), which waits for room and fails once the session ends.
+    struct FileLink {
+        virtual ~FileLink() = default;
+        virtual void receive(const uint8_t* data, size_t size) = 0;
+        virtual void stop() = 0; // After this nothing calls send() any more.
+    };
+    using SendFile = std::function<bool(const std::string& message)>;
+    using OpenFiles = std::function<std::unique_ptr<FileLink>(SendFile send)>;
+    void setFiles(OpenFiles openFiles) { openFiles_ = std::move(openFiles); }
+    bool hasFiles() const { return static_cast<bool>(openFiles_); }
     void setStunServer(std::string ip, uint16_t port, uint16_t altPort, Detour detour, OpenPort openPort) {
         stunIp_ = std::move(ip);
         stunPort_ = port;
@@ -47,6 +58,7 @@ private:
     uint16_t stunPort_ = 0, stunAltPort_ = 0;
     Detour detour_;
     OpenPort openPort_;
+    OpenFiles openFiles_;
     std::atomic_bool hevc_{false};
     std::atomic_bool probeStarted_{false};
     std::thread probeThread_;
@@ -103,8 +115,10 @@ private:
     static void onTargetBitrateCb(void* ud, uint32_t bps);
     static void onDataChannelOpenCb(void* ud, const char* label);
     static void onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len);
+    static void onBulkMessageCb(void* ud, const uint8_t* data, size_t len);
 
     void closeSession();
+    bool sendFile(const std::string& message);
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
@@ -127,6 +141,7 @@ private:
     std::string detourCandidate_;
     std::shared_ptr<void> detour_;
     std::unique_ptr<Rtc::PublicPort> publicPort_;
+    std::unique_ptr<Rtc::FileLink> files_;
     std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};

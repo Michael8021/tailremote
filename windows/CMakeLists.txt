@@ -157,7 +157,9 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
   assist/Assist.cpp
+  assist/AssistBridge.cpp
   assist/AssistDetour.cpp
+  assist/AssistFiles.cpp
   assist/AssistRouter.cpp
   assist/AssistSocket.cpp
   assist/AssistTunnel.cpp

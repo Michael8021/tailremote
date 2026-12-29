@@ -143,7 +143,7 @@ func (f *fixture) host(resume string) *testHost {
 	f.t.Cleanup(func() { ws.CloseNow() })
 	l := make(chanListener, tunnel.MaxStreams)
 	m := tunnel.New(func(b []byte) error { return h.write(websocket.MessageBinary, b) })
-	m.Accept = func(c net.Conn) { l <- c }
+	m.Accept = func(c net.Conn, _ []byte) { l <- c }
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", "evil=1")
@@ -327,6 +327,41 @@ func TestClosingTheLastPageEndsTheSession(t *testing.T) {
 	h.expect(t, "end")
 	if s, _, _ := c.do("GET", "/api/status", nil, ""); s != 409 {
 		t.Fatal(s)
+	}
+}
+
+func TestLoginOutlastsTheSessionOnly(t *testing.T) {
+	f := newFixture(t)
+	now := time.Now()
+	advance := func(d time.Duration) {
+		f.s.hub.mu.Lock()
+		now = now.Add(d)
+		f.s.hub.mu.Unlock()
+		f.s.hub.sweep()
+	}
+	f.s.hub.mu.Lock()
+	f.s.hub.now = func() time.Time { return now }
+	f.s.hub.mu.Unlock()
+	c, h, _ := f.active()
+	for i := 0; i < 5; i++ {
+		advance(viewerLifetime - time.Hour)
+		s, body, hdr := c.do("GET", "/assist/state", nil, "")
+		if s != 200 || !strings.Contains(body, "active") || !strings.Contains(hdr.Get("Set-Cookie"), "Max-Age=43200") {
+			t.Fatal("the login ran out during a session: ", s, body, hdr)
+		}
+	}
+	if _, _, hdr := c.do("GET", "/assist/state", nil, ""); hdr.Get("Set-Cookie") != "" {
+		t.Fatal("renewed with every request")
+	}
+	h.say(message{Type: "end"})
+	h.expect(t, "end")
+	advance(viewerLifetime - time.Hour)
+	if s := c.state()["state"]; s != "ready" {
+		t.Fatal(s)
+	}
+	advance(2 * time.Hour)
+	if s := c.state()["state"]; s != "login" {
+		t.Fatal("renewed without a session: ", s)
 	}
 }
 

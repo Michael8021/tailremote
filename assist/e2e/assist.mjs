@@ -4,8 +4,9 @@
 // --no-udp: the host's network blocks UDP; its media must come through a WebSocket.
 import { chromium } from 'playwright';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -55,6 +56,97 @@ async function until(check, what, ms = 25000) {
 function assert(ok, what) { if (!ok) throw new Error(what); }
 const ui = (...args) => execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'panel.ps1'), ...args], { encoding: 'utf8' });
 const shot = (name) => opt.shots && ui('shot', resolve(opt.shots, `${opt.zh ? 'zh' : 'en'}-${mode}-${name}.png`));
+
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+const pattern = (size) => { const b = Buffer.alloc(size); for (let i = 0; i < size; i++) b[i] = i % 251; return b; };
+
+// Files both ways, as the web client asks for them: over the direct connection when there is one,
+// otherwise through the relay, and through the relay again when the direct connection fails halfway.
+async function checkFiles(direct) {
+  const relayed = [];
+  page.on('request', (r) => { const { pathname } = new URL(r.url()); if (pathname.startsWith('/api/files/')) relayed.push(pathname); });
+  const upload = (name, size, { cancelAt = Infinity, breakAt = Infinity } = {}) => page.evaluate(async (o) => {
+    const data = new Uint8Array(o.size);
+    for (let i = 0; i < data.length; i++) data[i] = i % 251;
+    const { send } = RTCDataChannel.prototype;
+    let messages = 0;
+    if (o.breakAt < 2 ** 52) RTCDataChannel.prototype.send = function (m) {
+      if (this.label === 'files' && ++messages > o.breakAt) throw new Error('broken on purpose');
+      return send.call(this, m);
+    };
+    const frames = () => document.querySelector('#screen').getVideoPlaybackQuality().totalVideoFrames;
+    const before = frames();
+    const started = performance.now();
+    const xhr = new XMLHttpRequest();
+    const result = await new Promise((resolve) => {
+      let loaded = 0;
+      xhr.open('POST', '/api/files/upload');
+      xhr.setRequestHeader('X-Filename', encodeURIComponent(o.name));
+      xhr.setRequestHeader('X-Transfer-Id', 'tr-test');
+      xhr.setRequestHeader('X-Destination', 'downloads');
+      xhr.upload.onprogress = (e) => { loaded = e.loaded; if (loaded > o.cancelAt) xhr.abort(); };
+      xhr.onload = () => resolve({ status: xhr.status, body: xhr.responseText, loaded });
+      xhr.onerror = () => resolve({ error: 'network' });
+      xhr.onabort = () => resolve({ aborted: true });
+      xhr.send(new File([data], o.name));
+    });
+    RTCDataChannel.prototype.send = send;
+    const ms = Math.round(performance.now() - started);
+    return { ...result, ms, fps: Math.round((frames() - before) / ms * 1000) };
+  }, { name, size, cancelAt: Math.min(cancelAt, 2 ** 52), breakAt: Math.min(breakAt, 2 ** 52) });
+  const folder = join(homedir(), 'Downloads');
+  const arrived = (r, size) => {
+    assert(r.status === 200, 'upload: ' + JSON.stringify(r));
+    const saved = JSON.parse(r.body);
+    let hash = saved.sha256;
+    if (windows) {
+      hash = sha256(readFileSync(join(folder, saved.name)));
+      rmSync(join(folder, saved.name));
+    }
+    assert(saved.size === size && r.loaded === size && hash === sha256(pattern(size)), 'upload arrived damaged: ' + r.body);
+  };
+  const size = direct ? 40_000_000 : 3_000_000;
+  const [up, second] = await Promise.all([upload('hin & 回来.bin', size), upload('second.bin', 1_000_000)]); // As the web client does.
+  arrived(up, size);
+  arrived(second, 1_000_000);
+  arrived(await upload('empty.bin', 0), 0);
+  assert(relayed.length === (direct ? 0 : 3), `uploads through the relay: ${relayed.length}`);
+  if (direct) {
+    relayed.length = 0;
+    assert((await upload('cancelled.bin', 300_000_000, { cancelAt: 5_000_000 })).aborted, 'upload could not be cancelled');
+    if (windows) await until(() => !existsSync(join(folder, 'cancelled.bin')), 'removal of the cancelled file', 8000);
+    else await until(() => host.log.includes('upload cut off'), 'host told about the cancelled upload', 8000);
+    assert(!relayed.length, 'a cancelled upload went on through the relay');
+    arrived(await upload('broken.bin', 4_000_000, { breakAt: 100 }), 4_000_000);
+    assert(relayed.length === 1, 'a broken direct upload did not move to the relay');
+  }
+
+  const source = join(temp, 'zurück 回.bin');
+  if (windows) {
+    writeFileSync(source, pattern(size));
+    execFileSync('powershell', ['-NoProfile', '-Command', 'Set-Clipboard -LiteralPath $env:FILE'], { env: { ...process.env, FILE: source } });
+    await page.waitForSelector('#transferToastAction:not([hidden])', { timeout: 15000 });
+  }
+  const asked = Date.now();
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60000 }),
+    windows ? page.click('#transferToastAction') : page.evaluate((o) => {
+      const link = document.createElement('a');
+      link.href = '/api/files/download?token=' + o.size;
+      link.download = o.name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+    }, { size, name: 'zurück 回.bin' }),
+  ]);
+  const got = readFileSync(await download.path());
+  const downMs = Date.now() - asked;
+  assert(download.suggestedFilename() === 'zurück 回.bin', 'downloaded as ' + download.suggestedFilename());
+  assert(sha256(got) === sha256(pattern(size)), `download arrived damaged: ${got.length} bytes`);
+  assert(download.url().startsWith('blob:') === direct, 'downloaded from ' + download.url());
+  assert(await page.locator('.tqRow').count() === 0, 'the progress of the download stayed');
+  console.log(JSON.stringify({ direct, upMBps: Math.round(size / up.ms / 100) / 10, fpsMeanwhile: up.fps, downMBps: Math.round(size / downMs / 100) / 10 }));
+}
 
 let relay, host, browser, page;
 try {
@@ -160,6 +252,7 @@ try {
   if (opt.expect) {
     let seen;
     await until(async () => (seen = await pathShown()) === opt.expect, `path "${opt.expect}"`, 45000).catch((e) => { throw new Error(`${e.message}, last seen "${seen}"`); });
+    console.log(JSON.stringify({ pathMs: Date.now() - asked - firstFrameMs }));
   }
   if (opt['find-direct']) {
     assert(await pathShown() === 'peer-relay', 'did not start on the relay');
@@ -210,6 +303,7 @@ try {
     mkdirSync(opt.shots, { recursive: true });
     await page.screenshot({ path: join(opt.shots, 'desktop.png') });
   }
+  await checkFiles(shown.networkPath === 'direct');
   assert(problems.length === 0, 'page errors: ' + problems.join(' | '));
 
   // Reloading keeps the session; closing the page ends it for both sides at once.

@@ -93,14 +93,21 @@ static int http(const char *ip, uint16_t port, const char *request, char *reply,
     return status;
 }
 
-/* Copies the text of the first <tag> between from and end. */
+/* Copies the text of the first <tag> between from and end. Some routers write the type of a value
+ * into its tag: <tag dt:dt="string">. */
 static int element(const char *from, const char *end, const char *tag, char *out, size_t cap)
 {
     char open[64];
-    snprintf(open, sizeof(open), "<%s>", tag);
-    const char *a = strstr(from, open);
-    if (!a || (end && a >= end)) return -1;
-    a += strlen(open);
+    const size_t n = (size_t)snprintf(open, sizeof(open), "<%s", tag);
+    const char *a = from;
+    do {
+        a = strstr(a, open);
+        if (!a || (end && a >= end)) return -1;
+        a += n;
+    } while (*a != '>' && !strchr(" \t\r\n", *a)); /* Another tag that starts the same. */
+    a = strchr(a, '>');
+    if (!a || a[-1] == '/') return -1;
+    a++;
     const char *b = strchr(a, '<');
     if (!b) return -1;
     while (a < b && (unsigned char)*a <= ' ') a++;

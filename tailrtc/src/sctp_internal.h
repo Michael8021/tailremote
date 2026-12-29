@@ -51,6 +51,9 @@
 #define SCTP_TX_MSG_BUF_CAP    524288u /* 512 KiB zero-alloc message queue */
 #define SCTP_MAX_STREAMS       64u
 #define SCTP_DEFAULT_RWND      262144u
+/* For the "files" DataChannel, allocated once a peer opens it. */
+#define SCTP_BULK_RWND         262144u
+#define SCTP_BULK_TX_CHUNKS    (SCTP_TX_WINDOW / 2u) /* The rest stays free for input and control. */
 
 typedef enum {
     SCTP_STATE_CLOSED = 0,
@@ -70,6 +73,7 @@ typedef struct sctp_tx_chunk_s {
     uint8_t sent;
     uint8_t sacked;
     uint8_t miss_indications;
+    uint8_t rtx;
     uint64_t send_ms;
     uint8_t data[SCTP_MAX_CHUNK_PAYLOAD];
 } sctp_tx_chunk_t;
@@ -90,6 +94,20 @@ typedef struct sctp_tx_msg_desc_s {
     uint32_t ppid;
     uint16_t stream_id;
 } sctp_tx_msg_desc_t;
+
+typedef struct sctp_tx_queue_s {
+    sctp_tx_msg_desc_t msgs[SCTP_TX_MSG_RING_CAP];
+    uint32_t msg_head;
+    uint32_t msg_tail;
+    uint32_t buf_head;
+    uint32_t buf_tail;
+    uint8_t buf[SCTP_TX_MSG_BUF_CAP];
+} sctp_tx_queue_t;
+
+typedef struct sctp_bulk_s {
+    sctp_tx_queue_t tx_queue;
+    uint8_t rx_ooo[SCTP_BULK_RWND + SCTP_BULK_RWND / 8u];
+} sctp_bulk_t;
 
 struct tailrtc_sctp_s {
     tailrtc_sctp_config_t cfg;
@@ -117,6 +135,11 @@ struct tailrtc_sctp_s {
     uint64_t t3_expire_ms;
     int t3_active;
     uint64_t rto_ms;
+    uint64_t init_sent_ms; /* 0 once sent twice: then nobody knows which one was answered. */
+    uint64_t srtt_ms;
+    uint64_t rttvar_ms;
+    int in_recovery;
+    uint32_t recover_tsn; /* The window shrinks once for all losses up to here. */
     uint64_t sack_expire_ms;
     int sack_pending;
     int in_feed;
@@ -135,6 +158,9 @@ struct tailrtc_sctp_s {
     _Atomic int dc_open_atomic;
     _Atomic uint16_t dc_stream_id_atomic;
     uint64_t bulk_streams;
+    _Atomic int bulk_open_atomic;
+    _Atomic uint16_t bulk_stream_id_atomic;
+    sctp_bulk_t *bulk; /* Set before bulk_open_atomic, freed with the association. */
 
     /* Outbound in-flight chunk ring (I/O-thread-only) */
     sctp_tx_chunk_t tx_chunks[SCTP_TX_WINDOW];
@@ -144,19 +170,17 @@ struct tailrtc_sctp_s {
 
     /* Thread-safe outbound user message queue (API thread -> I/O thread) */
     tailrtc_mutex_t tx_msg_lock;
-    sctp_tx_msg_desc_t tx_msgs[SCTP_TX_MSG_RING_CAP];
-    uint32_t tx_msg_head;
-    uint32_t tx_msg_tail;
-    uint32_t tx_buf_head;
-    uint32_t tx_buf_tail;
-    uint8_t tx_msg_buf[SCTP_TX_MSG_BUF_CAP];
+    sctp_tx_queue_t tx_queue;
 
     /* Inbound out-of-order chunk buffer & ordered message reassembly */
     uint8_t rx_received[SCTP_RX_BITMAP_BYTES];
     uint32_t rx_high_tsn;
     uint32_t rx_used;
     uint32_t rx_buffered;
-    uint8_t rx_ooo[SCTP_RX_RWND * (sizeof(sctp_rx_ooo_t) + 1u)];
+    uint32_t rx_window;
+    uint32_t rx_ooo_cap;
+    uint8_t *rx_ooo; /* rx_ooo_small, or the one in bulk */
+    uint8_t rx_ooo_small[SCTP_RX_RWND * (sizeof(sctp_rx_ooo_t) + 1u)];
     int rx_msg_in_progress;
     uint16_t rx_msg_stream_id;
     uint16_t rx_msg_stream_seq;
@@ -220,6 +244,8 @@ int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
                         const uint8_t *data,
                         size_t len,
                         uint64_t now_ms);
+void sctp_note_rtt(tailrtc_sctp_t *sctp, uint64_t rtt_ms);
+uint64_t sctp_base_rto_ms(const tailrtc_sctp_t *sctp);
 void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms);
 void sctp_handle_data(tailrtc_sctp_t *sctp,
                       uint8_t flags,

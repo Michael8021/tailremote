@@ -1,4 +1,5 @@
 #pragma once
+#include "AssistBridge.h"
 #include "AssistSocket.h"
 #include <winsock2.h>
 #include <atomic>
@@ -9,7 +10,6 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
 
 namespace tv::assist {
 
@@ -36,37 +36,26 @@ public:
     std::string key(); // Names this session to the relay. Empty before the first code.
 
 private:
-    struct Stream;
-
     void run();
     void watch();
     bool connect();
     // Returns true when the relay ended the session, false when the link failed.
     bool receive();
     bool onText(const std::string& text, bool& ended);
-    bool onFrame(const std::string& frame);
-    void openStream(uint32_t id);
-    void pumpFromHost(std::shared_ptr<Stream> stream);
-    void pumpToHost(std::shared_ptr<Stream> stream);
-    void drop(uint32_t id);
-    void closeStreams();
     void closeSocket();
     bool send(const std::string& data, bool text);
-    bool sendFrame(uint8_t kind, uint32_t id, const char* data = nullptr, size_t size = 0);
     bool sleepUnlessStopping(int ms);
 
     const Endpoint endpoint_;
     const std::string name_;
     const Handler handler_;
 
-    std::mutex mutex_; // Guards everything down to workers_.
+    std::mutex mutex_; // Guards key_.
     std::condition_variable changed_;
     std::string key_;
-    std::vector<std::shared_ptr<Stream>> streams_;
-    int workers_ = 0;
 
     RelaySocket socket_;
-    std::atomic<uint16_t> port_{0};
+    Bridge bridge_;
     std::atomic<uint64_t> lastReceived_{0};
     std::atomic<uint64_t> stopAt_{0};
     std::atomic_bool stopping_{false};

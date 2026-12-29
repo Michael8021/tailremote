@@ -30,7 +30,7 @@ var ErrClosed = errors.New("tunnel closed")
 
 type Mux struct {
 	send   func([]byte) error
-	Accept func(net.Conn) // Host side only.
+	Accept func(c net.Conn, asked []byte) // Host side only. The relay asks for nothing in particular.
 
 	mu      sync.Mutex
 	streams map[uint32]*stream
@@ -109,7 +109,7 @@ func (m *Mux) Handle(b []byte) error {
 		if err != nil {
 			return err
 		}
-		go m.Accept(s)
+		go m.Accept(s, append([]byte(nil), b[FrameHeader:]...))
 		return nil
 	}
 	if s == nil {

@@ -255,7 +255,9 @@ int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *fra
     return pkts;
 }
 
-static int send_datachannel_impl(tailrtc_t *rtc, const uint8_t *data, size_t len, bool is_binary)
+typedef enum { SEND_TEXT, SEND_BINARY, SEND_BULK } send_kind_t;
+
+static int send_datachannel_impl(tailrtc_t *rtc, const uint8_t *data, size_t len, send_kind_t kind)
 {
     if (!rtc || !rtc->sctp || (!data && len > 0)) {
         return -1;
@@ -270,7 +272,9 @@ static int send_datachannel_impl(tailrtc_t *rtc, const uint8_t *data, size_t len
     if (!atomic_load_explicit(&rtc->connected, memory_order_acquire)) {
         return -2;
     }
-    int rc = is_binary
+    int rc = kind == SEND_BULK
+        ? tailrtc_sctp_enqueue_bulk(rtc->sctp, data, len)
+        : kind == SEND_BINARY
         ? tailrtc_sctp_enqueue_binary(rtc->sctp, data, len)
         : tailrtc_sctp_enqueue_text(rtc->sctp, (const char *)data, len);
     if (rc == 0) {
@@ -281,10 +285,15 @@ static int send_datachannel_impl(tailrtc_t *rtc, const uint8_t *data, size_t len
 
 int tailrtc_send_datachannel(tailrtc_t *rtc, const char *utf8, size_t len)
 {
-    return send_datachannel_impl(rtc, (const uint8_t *)utf8, len, false);
+    return send_datachannel_impl(rtc, (const uint8_t *)utf8, len, SEND_TEXT);
 }
 
 int tailrtc_send_datachannel_binary(tailrtc_t *rtc, const uint8_t *data, size_t len)
 {
-    return send_datachannel_impl(rtc, data, len, true);
+    return send_datachannel_impl(rtc, data, len, SEND_BINARY);
+}
+
+int tailrtc_send_bulk(tailrtc_t *rtc, const uint8_t *data, size_t len)
+{
+    return send_datachannel_impl(rtc, data, len, SEND_BULK);
 }

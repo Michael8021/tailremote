@@ -1,6 +1,7 @@
 #include "sctp/support.h"
 
 void test_sctp_receive_credit_and_gap_limit(void);
+void test_sctp_bulk_transfer(void);
 void test_sctp_input_burst_across_loss(void);
 void test_sctp_input_loss_reorder_soak(void);
 void test_sctp_bidirectional_loss_recovery(void);
@@ -662,6 +663,7 @@ int main(void)
     test_sctp_input_burst_across_loss();
     test_sctp_input_loss_reorder_soak();
     test_sctp_bidirectional_loss_recovery();
+    test_sctp_bulk_transfer();
     test_abort_vtag_validation();
     test_interactive_immediate_sack();
     test_cookie_echo_adversarial();
