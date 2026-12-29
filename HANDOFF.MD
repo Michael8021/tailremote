@@ -4,6 +4,12 @@
 
 在 TailRemote 上加临时远程协助：对方报连接码，我在网页输入即可控制。原有功能不变，改动尽量独立，方便 rebase 上游。
 
+## 从哪里看起
+
+- 改代码：先看下面的结构，再看“坑”里对应的一节。
+- 上游出新版、换服务器：看“分支和部署”。
+- 发布：推送，等 Actions 全绿，`deploy.sh <配置> update`，真机测一遍。
+
 ## 结构
 
 | 位置 | 内容 |
@@ -19,9 +25,9 @@
 | `assist/deploy` | 装新服务器、更新、回退；真实地址只写在仓库外的配置里 |
 | `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端 |
 
-对上游文件的改动只有：`tailrtc` 的 CMake、头文件、`tailrtc.c`、`tailrtc_transport.c`、`tailrtc_send.c`、`sctp.c`、`sctp_data.c`，`windows/` 下的 `CMakeLists.txt`、`build.ps1`、`Host.cpp/h`、`Main.cpp`、`Firewall.cpp/h`、`Session.cpp/h`、`Updater.cpp`、`TailHTTP.cpp/h`、`HostRoutes.cpp`、`Tailnet.cpp/h`、`Preferences.cpp`、`VirtualDisplayPackage.cpp`、`media/Encoder.cpp/h`、`media/EncoderFrame.cpp`、`media/EncoderSelection.cpp/h`、`HostSessionRoutes.cpp`、`panel/*`。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
+其余是对上游文件的小改动，用 `git diff --stat --diff-filter=M main assist` 看清单。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
 
-## 分支
+## 分支和部署
 
 `main` 只跟 `upstream/main` 快进，功能在 `assist`。更新：`git fetch upstream`，快进 `main`，再 `git rebase main`。上游自动关闭外部 PR，不要向它提交。
 
@@ -43,65 +49,94 @@
 - 3478 和 30140 写死在 exe 里（`Assist.cpp`），不能改。
 - `update` 用当前提交构建 relay 和网页，从 Actions 取同一份代码的 exe，换上后从公网核对，不对就自动退回；relay 没变就不重启。重启会中断正在进行的协助。`rollback` 回到上一次更新之前。服务器上的 Nginx 和 systemd 配置只有 `install` 会写，`install` 不碰不是它写的配置。
 - 脚本由 CI 的 `deploy` 任务在干净的 Ubuntu 上验证：安装、更新、坏版本自动退回、手动退回。没有验证的是真实域名签证书那一步。
-- 反向代理：`/assist/agent` 要转发 WebSocket 升级头；带上 `X-Real-IP`；关掉请求和响应缓冲；不限制请求体大小；`/download` 直接返回 exe。
+- 不用脚本、自己配反向代理时，照 `assist/deploy/nginx.conf` 改，它每一条都有用处。
 
 ## 坑
 
+### 产品（用户定的，不要改回去）
+
 - 协助必须做在主界面里、只有一个 exe、不弹窗、不改原界面的样子。独立窗口和第二个 exe 的方案已被否决。
+- 报连接码就是同意，不再弹“允许”（用户决定）。安全靠：码只能用一次、10 分钟过期、只有登录过的网页能输、每分钟限次数。连上后 host 进程里才会另起一个只监听 127.0.0.1 的 `serve()`，有自己的口令和会话，不碰常规 host。它不能恢复常规 host 改过的分辨率。
+- 断开感知：relay 给每个打开的桌面页编号，`viewer.js` 在 `pagehide` 时上报，最后一页关掉就立即结束会话。刷新不算离开，因为浏览器拿到新页面后才卸载旧页面。网页崩溃或断网没有上报时，由 host 在 60 秒没有会话后结束。不要再加长保留时间，用户明确不要。
+- relay 仍保留 `deny` 和等待超时，是为了兼容已经发出去的旧版。
+- 对方装的是完整的 TailRemote，会有它的默认行为：开机自启、局域网直连默认开启。
+
+### 仓库公开、发布
+
 - 域名不进源码（仓库公开）。编译时由 `TAILREMOTE_ASSIST_SERVER` 注入，Actions 里是 Secret `ASSIST_SERVER`；为空则不显示协助标签。
 - 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包和单 exe 用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
 - 提交用 GitHub noreply 邮箱，不要把真实邮箱推到公开仓库。
-- `pion/stun` 旧版会被一个畸形包打崩（GO-2026-6163）。CI 会跑 `govulncheck`，报漏洞就升级依赖。
-- 报连接码就是同意，不再弹“允许”（用户决定）。安全靠：码只能用一次、10 分钟过期、只有登录过的网页能输、每分钟限次数。连上后 host 进程里才会另起一个只监听 127.0.0.1 的 `serve()`，有自己的口令和会话，不碰常规 host。它不能恢复常规 host 改过的分辨率。
-- 等待连接码时，host 靠界面轮询判断界面还在，10 秒没消息就作废连接码。所以最小化时也要继续轮询。
-- 断开感知：relay 给每个打开的桌面页编号，`viewer.js` 在 `pagehide` 时上报，最后一页关掉就立即结束会话。刷新不算离开，因为浏览器拿到新页面后才卸载旧页面。网页崩溃或断网没有上报时，由 host 在 60 秒没有会话后结束。不要再加长保留时间，用户明确不要。
-- relay 仍保留 `deny` 和等待超时，是为了兼容已经发出去的旧版。
-- AMD 编码器的固定码率会用 `FF` 填充字节凑满带宽。要用可变码率加 QP 下限 20。H.264 经 Media Foundation 设 `MinQP` 即可（RX 5700、2560x1440、上限 50 Mbps：只动鼠标 50 → 2.3 Mbps，静止 6.7 → 约 0）。HEVC 经 Media Foundation 时 `MinQP` 只对首个 I 帧生效，P 帧仍降到 QP 0，所以 `media/AmfHevc.cpp` 直接调用显卡驱动自带的 AMF，分别设 I 帧和 P 帧的下限；AMF 打不开时退回 `hevc_mf`，此时自动模式选 H.264。AMF 能一次收很多帧，提交前要等在途的少于 2 帧，否则延迟变大，编码器测速也会把它判为不合格。头文件在 `windows/third_party/AMF`（MIT，v1.4.35），版本号要取头文件和驱动两者中较小的，旧驱动会拒绝更新的版本号。
-- 单 exe 由 `windows/portable.ps1` 把发布 ZIP 里压缩过的网页和许可证写进 exe 资源，`Server::embedded` 读取。浏览器可能把它存成 `TailRemote (1).exe`，所以重新启动自己要用 `executablePath()`，不能写死文件名。
-- 对方装的是完整的 TailRemote，会有它的默认行为：开机自启、局域网直连默认开启。
 - 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，rebase 时保留。
+- 单 exe 由 `windows/portable.ps1` 把发布 ZIP 里压缩过的网页和许可证写进 exe 资源，`Server::embedded` 读取。浏览器可能把它存成 `TailRemote (1).exe`，所以重新启动自己要用 `executablePath()`，不能写死文件名。
+- 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
+
+### 安全
+
 - 对方电脑不可信。网页文件由 relay 提供，不能从对方电脑转发；`/api` 响应要去掉 Cookie 并加 `CSP: sandbox`，否则对方能在已登录的域名里执行脚本。
 - 桌面页有 CSP，内联脚本靠每次随机的 nonce 放行。上游网页若新增内联脚本或外部资源，要同步改 `serveWeb`，端到端测试会因页面报错而失败。
 - 对方从“下载”文件夹直接运行 exe，旁边可能有恶意 DLL。链接参数 `/DEPENDENTLOADFLAG:0x800` 让静态依赖只从系统目录加载，新写的 `LoadLibrary` 也要带 `LOAD_LIBRARY_SEARCH_SYSTEM32`。
 - TURN 的 TCP 端口限制总连接数和单 IP 连接数，并清掉空闲连接。否则陌生人开一堆空连接就能耗尽文件句柄，网页也会打不开。
 - TURN 必须拒绝内网、回环和本机公网 IP，否则会变成访问 VPS 内部服务的跳板。
 - TURN 协议本身只在建立和续期时核对账号，会话结束后已建好的中转还会继续到过期。`turn.go` 记录每个中转端口属于哪次会话，结束时直接关掉，由 `TestTURNCredentialsEndWithSession` 守着。
+- 控制端也没有 UDP 时，TURN 要能把包发给 relay 自己的公网 IP。权限检查只看得到 IP，看不到端口，所以在 `relayConn.WriteTo` 里再按端口放行，只准发给这种 host 端口。不要放宽这里，否则又成了访问 VPS 内部服务的跳板。
+- `pion/stun` 旧版会被一个畸形包打崩（GO-2026-6163）。CI 会跑 `govulncheck`，报漏洞就升级依赖。
+- 登录 12 小时有效，会话进行中由 `/assist/state` 轮询自动续期，Cookie 和服务端记录要一起续。
+
+### 连接：先通
+
 - 官方网页的 offer 不带候选地址，跨 NAT 打不通。`viewer.js` 会等到收集完再返回。
+- `viewer.js` 必须用 `bundlePolicy: 'max-bundle'`。否则浏览器给每条轨道各收集一组地址，实际只用第一组，而 offer 一凑齐就发，可能只带上没人用的端口，要等 15 秒重连才通。
+- 对方网络封 UDP 时，直连和 TURN 都用不了，因为 host 端只会发 UDP。STUN 1.5 秒没回应，host 就用连接密钥再开一条 WebSocket（同一个 `/assist/agent` 地址，首条消息 `type: media`），relay 分给它一个 UDP 端口，写进回答里当优先级最低的 `typ relay` 候选。每个数据报前面有 1 字节对端编号，两端实现要一起改：`detour.go`、`AssistDetour.cpp`、`devhost/detour.go`。本机引擎只看到回环地址，不用改引擎。
+- 等待连接码时，host 靠界面轮询判断界面还在，10 秒没消息就作废连接码。所以最小化时也要继续轮询。
 - 隧道帧格式有两份实现：`assist/internal/tunnel` 和 `AssistTunnel.cpp`，要一起改。
 - 持有 `hub.mu` 时不能写网络，对方卡住会拖住所有人。
 - Windows 上 `shutdown()` 不一定能唤醒阻塞的 `recv()`，隧道用 `WSAPoll` 轮询。
-- 换 DNS 服务商后 `.top` 可能残留旧 DS 记录，公共 DNS 会返回 SERVFAIL。用 `dig DS 域名` 核对。
-- PowerShell 的 `Start-Process` 会在参数末尾多加一个空格，`--host ` 匹配不上，程序会按普通启动处理：电脑上装了原版就重新启动原版服务，然后自己退出（退出码 0）。脚本里用 `ProcessStartInfo` 且 `UseShellExecute=$false`。
-- `Start-Process -WindowStyle Hidden` 会把子进程的 WinForms 窗口一起藏起来，远程键鼠会落到后面的真实窗口。测输入前先确认测试窗口可见、已被点中。
-- 免安装版不能假定已有防火墙放行规则。协助 host 传入 options，Host.cpp 跳过防火墙同步。核对实际 exe 路径、当前网络配置文件和 UDP 入站规则，不能用旧安装目录的规则判断。
-- 免安装版面板每次启动后首次点“获取连接码”时，检查当前 exe 有没有 UDP 放行规则 `TailRemote Assist (UDP)`（所有网络、任何来源，和原版安装版的规则一样）。缺失或 exe 换了目录，就用独立的 `--sync-assist-firewall` 请求 UAC；取消也能用，只是更可能走中转。以前只放行专用网络的本地子网，但端口猜中后包来自没见过的端口，会被 Windows 防火墙丢掉，所以放宽；旧规则 `TailRemote Assist (Private LAN UDP)` 在提权时顺手删除。引擎只理会带本次会话 ICE 密码签名的包。不可调用原版 --sync-firewall 代替，它还会放行直连 TCP。验证用新目录，避免旧规则掩盖问题；CI 由 `assist/e2e/firewall.ps1` 在干净 Windows 上验证。
-- 六位码协助浮窗里的 Peer relay 指 WebRTC TURN。排查时看浏览器选中的 ICE 地址对和局域网候选的收发记录。代理分流的 DIRECT 只决定出站路径，Tailscale 的 ping 和 DERP 状态也不能证明协助媒体走哪条路。
-- 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。关掉代理后最多约 15 秒会自动切到直连。
+
+### 连接：再转直连
+
 - 走中转时自动找直连：`viewer.js` 从第 12 秒起（控制端网络换端口时从第 2 秒起）每 15 秒做一次不带中转的 ICE restart，引擎保留旧路径和旧凭据，新路径通了才切。找不到时画面不受影响，也不占用 TURN。host 在 `/api/offer` 的回答里带 `iceRestart: true` 才会这样做，旧版 exe 不受影响。重协商借用原版的 `/api/sessions/{id}/audio`。端到端测试用 `--find-direct`，需要本机环境可以打洞，不要用改写首个 offer 的地址来模拟“只有中转”，那样中转也不通。
 - 跨网打洞不能让对方电脑先把包发到控制端的 NAT：很多 NAT（移动网络实测如此）收到没发过包的对端来包后，会给控制端换一个外网端口，之前报的地址就失效，只能走中转。引擎前 4 秒的探测只用 TTL 4，刚好打开自己这边的 NAT；之后恢复正常 TTL。中转先连上也要继续探测直连地址（共 12 秒），否则切不过去。同一局域网和本机测试发现不了这个问题，改 ICE 后要真的跨网测。
-- 对方网络封 UDP 时，直连和 TURN 都用不了，因为 host 端只会发 UDP。STUN 1.5 秒没回应，host 就用连接密钥再开一条 WebSocket（同一个 `/assist/agent` 地址，首条消息 `type: media`），relay 分给它一个 UDP 端口，写进回答里当优先级最低的 `typ relay` 候选。每个数据报前面有 1 字节对端编号，两端实现要一起改：`detour.go`、`AssistDetour.cpp`、`devhost/detour.go`。本机引擎只看到回环地址，不用改引擎。
-- 控制端也没有 UDP 时，TURN 要能把包发给 relay 自己的公网 IP。权限检查只看得到 IP，看不到端口，所以在 `relayConn.WriteTo` 里再按端口放行，只准发给这种 host 端口。不要放宽这里，否则又成了访问 VPS 内部服务的跳板。
 - STUN 有两个端口（3478 和 30140，后者写死在 exe 里）。两次查到的外网端口不同，说明这一侧的网络每连一个地址就换端口。host 把两个地址都写进回答，`viewer.js` 靠候选的数量判断原因：没有是 UDP 被封，两个是限制直连。所以路由器端口的候选写成 `typ host`，不能写成 srflx。
 - 请路由器开端口（UPnP）只在被控端做，全自动，浏览器做不到也不需要。`RouterPort.c` 是协议，`AssistRouter.cpp` 管时机：打开协助时找路由器，每次会话开一个端口，结束就关；租期 600 秒，中途续，程序崩了也会自己过期。只接受默认网关自己的回答；只支持永久规则的路由器（错误 725）不动它；路由器的外网 IP 和 STUN 查到的不同（运营商还有一层 NAT）时不开。找路由器的线程没人等它，等它会拖慢退出，下一次启动会失败。
 - 猜端口：控制端网络换端口但按顺序往上数时，`viewer.js` 每轮找直连先查出当前数到几，在 offer 里加一行 `a=x-ports:<ip> <首>-<末>`，引擎 `tailrtc_open_toward` 朝这些端口各发一个 TTL 4 的包，只打开自己这边的路由器和防火墙，到不了对方网络，不像扫端口。每轮最多 512 个。端口随机变、对方路由器也不能开端口时，仍然只能中转。
+- 控制端开着 TUN 类代理时，发往对方的 UDP 会从代理出口出去，和 STUN 查到的地址对不上，可能打不通而走中转。关掉代理后最多约 15 秒会自动切到直连。
+- ICE restart 之后 `iceGatheringState` 可能还停在上一轮的 `complete`，直接返回会发出不带地址的 offer。`gathered(pc, enough, true)` 会忽略这个旧状态。
+- Windows 上 UDP 包 TTL 耗尽会让之后的 `recvfrom` 报 `WSAENETRESET`，引擎用 `SIO_UDP_NETRESET` 关掉了。
+- 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
+- 六位码协助浮窗里的 Peer relay 指 WebRTC TURN。排查时看浏览器选中的 ICE 地址对和局域网候选的收发记录。代理分流的 DIRECT 只决定出站路径，Tailscale 的 ping 和 DERP 状态也不能证明协助媒体走哪条路。
+
+### 传文件和引擎
+
 - 文件直传：直连时 `files.js` 接管网页的上传请求和下载链接，经画面那条连接里名为 `files` 的 DataChannel 传，host 再转给自己的本机 HTTP 服务，所以文件名、目录、权限逻辑和原来完全一样，host 只接受上传和下载这两种请求。走中转、旧版 exe、或直传中途断掉时，自动改走 VPS。内容已全部发出但没等到确认时报错，不重传，避免出现两份。超过 1 GB 的下载走 VPS，因为要先在浏览器里拼好。
 - 引擎的收包窗口平时只有 8 KB，够键鼠用；`files` 通道打开时才换成 256 KB，并另设排在键鼠和剪贴板之后的发送队列。收到数据的回调在收发线程上，不能等磁盘，所以由每条流 1 MB 的额度限速。host 的磁盘读写仍受原版 `TransferPacer` 控制，画面变卡时会自动让路。
 - 只靠丢包来减速，会把网络自己的排队区塞满，画面和键鼠跟着排队（真机下载时延迟 4 → 23 ms，慢上行会到几百毫秒）。所以 `sctp_limit_queue` 看延迟：比最短延迟多出 10 ms 就缩小发送窗口，起步也只发 16 KB。改动后看 `tests/sctp/bulk.c` 打印的 `input at most … ms late`，慢线路那两行应在 60 ms 内。
-- 真机实测（同城直连）：上传、下载约 10 MB/s，走 VPS 是 2.8 MB/s，校验值一致；传输时画面不卡，被控端 CPU 约占一个核的 10%，内存 45 MB。
 - 引擎不会处理“关闭 DataChannel”，浏览器等不到回应会断开整条连接。`files.js` 里不要调用 `channel.close()`。
 - SCTP 重传超时原来固定 200 毫秒，往返超过 200 毫秒的线路会一直误判丢包、速度减半；现在按实测往返时间算。改动在 `sctp.c`、`sctp_data.c`，测试在 `tests/sctp/bulk.c`，用带延迟、限速和丢包的模拟线路。
-- Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
-- 登录 12 小时有效，会话进行中由 `/assist/state` 轮询自动续期，Cookie 和服务端记录要一起续。
-- ICE restart 之后 `iceGatheringState` 可能还停在上一轮的 `complete`，直接返回会发出不带地址的 offer。`gathered(pc, enough, true)` 会忽略这个旧状态。
-- Windows 上 UDP 包 TTL 耗尽会让之后的 `recvfrom` 报 `WSAENETRESET`，引擎用 `SIO_UDP_NETRESET` 关掉了。
-- 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、counting（按顺序换端口）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
+
+### 画面编码
+
+- AMD 编码器的固定码率会用 `FF` 填充字节凑满带宽。要用可变码率加 QP 下限 20。H.264 经 Media Foundation 设 `MinQP` 即可（RX 5700、2560x1440、上限 50 Mbps：只动鼠标 50 → 2.3 Mbps，静止 6.7 → 约 0）。HEVC 经 Media Foundation 时 `MinQP` 只对首个 I 帧生效，P 帧仍降到 QP 0，所以 `media/AmfHevc.cpp` 直接调用显卡驱动自带的 AMF，分别设 I 帧和 P 帧的下限；AMF 打不开时退回 `hevc_mf`，此时自动模式选 H.264。AMF 能一次收很多帧，提交前要等在途的少于 2 帧，否则延迟变大，编码器测速也会把它判为不合格。头文件在 `windows/third_party/AMF`（MIT，v1.4.35），版本号要取头文件和驱动两者中较小的，旧驱动会拒绝更新的版本号。
 - 画面不动时每 250 毫秒才发一帧，静止时看到约 4–5 fps 是正常的。比较帧率前先确认桌面上有没有东西在动。
-- CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
-- `viewer.js` 必须用 `bundlePolicy: 'max-bundle'`。否则浏览器给每条轨道各收集一组地址，实际只用第一组，而 offer 一凑齐就发，可能只带上没人用的端口，要等 15 秒重连才通。
-- 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
-- 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
-- 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后文件确实会被删掉，只剩一个空文件夹。这是原版代码，fork 没改过。
+
+### Windows：防火墙、启动、卸载
+
+- 免安装版不能假定已有防火墙放行规则。协助 host 传入 options，Host.cpp 跳过防火墙同步。核对实际 exe 路径、当前网络配置文件和 UDP 入站规则，不能用旧安装目录的规则判断。
+- 免安装版面板每次启动后首次点“获取连接码”时，检查当前 exe 有没有 UDP 放行规则 `TailRemote Assist (UDP)`（所有网络、任何来源，和原版安装版的规则一样）。缺失或 exe 换了目录，就用独立的 `--sync-assist-firewall` 请求 UAC；取消也能用，只是更可能走中转。以前只放行专用网络的本地子网，但端口猜中后包来自没见过的端口，会被 Windows 防火墙丢掉，所以放宽；旧规则 `TailRemote Assist (Private LAN UDP)` 在提权时顺手删除。引擎只理会带本次会话 ICE 密码签名的包。不可调用原版 --sync-firewall 代替，它还会放行直连 TCP。验证用新目录，避免旧规则掩盖问题；CI 由 `assist/e2e/firewall.ps1` 在干净 Windows 上验证。
 - 单 exe 没有卸载程序，用户同意后加的防火墙规则 `TailRemote Assist (UDP)` 在删掉 exe 后仍会留着。它只对那个路径的 exe 生效，风险很小。退出时自动删要每次多弹一次管理员确认，所以没做。路由器端口不会残留。
+- 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后文件确实会被删掉，只剩一个空文件夹。这是原版代码，fork 没改过。
+- PowerShell 的 `Start-Process` 会在参数末尾多加一个空格，`--host ` 匹配不上，程序会按普通启动处理：电脑上装了原版就重新启动原版服务，然后自己退出（退出码 0）。脚本里用 `ProcessStartInfo` 且 `UseShellExecute=$false`。
+- `Start-Process -WindowStyle Hidden` 会把子进程的 WinForms 窗口一起藏起来，远程键鼠会落到后面的真实窗口。测输入前先确认测试窗口可见、已被点中。
+
+### 服务器和 DNS
+
+- 换 DNS 服务商后 `.top` 可能残留旧 DS 记录，公共 DNS 会返回 SERVFAIL。用 `dig DS 域名` 核对。
+- relay 中转端口要避开系统临时端口（Linux 默认 32768 以上），否则流量统计和防火墙会误伤其他连接。
+
+### 测试
+
+- 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、counting（按顺序换端口）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
+- Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
+- CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
 
 ## 测试
@@ -111,15 +146,14 @@
 node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only | --find-direct | --no-udp]
 ```
 
-`.github/workflows/assist.yml` 编译 Windows 版，再在五台机器上同时用真实程序跑同一套端到端测试（程序用固定端口，一台机器只能跑一种；exe 加密后在任务之间传递）（`panel.ps1` 通过 UI Automation 点主界面），并上传界面截图。
+`.github/workflows/assist.yml` 编译 Windows 版，再在五台机器上同时用真实程序跑同一套端到端测试：程序用固定端口，一台机器只能跑一种，exe 加密后在任务之间传递。`panel.ps1` 通过 UI Automation 点主界面，并上传界面截图。
 
-## 状态（2026-12-28）
+真机测试的两端脚本含真实地址，放在服务器自己的私有运维目录 `assist/live-test`，约 2 分钟跑完一轮。
 
-- relay 已部署到自己的服务器并通过公网实测（直连和强制 TURN 都是 60 fps、零丢包）。部署细节、回退和登录信息在服务器自己的私有运维目录，不写在这里。
-- Windows 版已用 MSVC 编译，单元测试和界面测试通过，安装包约 550 KB。端到端结果看 `assist` 分支最新一次 Actions。
-- 真实 Windows 电脑已验证出码、连接、出画面、键鼠输入和结束。卸载原版后，免安装版没有匹配的 UDP 入站规则，六位码协助走 TURN。保持 Tailscale 关闭、代理配置不变，仅给当前 exe 添加限专用网络和本地子网的 UDP 入站规则，重新连接后用户确认显示 Direct。此对照仅验证同一局域网，异地打洞后来已用移动网络实测通过。
-- 单 exe、报码即连、关网页即断和 AMD 带宽修复已上线，并在真机（RX 5700）用正式链接测过两次连接：直连，静止约 0，只动鼠标 0.16 Mbps，关网页 0.25 秒后失去访问，出画面 3–4 秒（经美国 VPS 握手）。未测：异地直连、从浏览器下载后双击时的 SmartScreen 提示。
-- 首帧偶尔要 20 多秒（真机约一半概率）已定位并修复，见“坑”里的 max-bundle；修复后对线上 relay 连测 6 轮都一次连通。真机还没用修复后的网页复测。
-- 真机重连时出现过一次 `/api/offer` 404，原因未查明。
-- relay 中转端口要避开系统临时端口（Linux 默认 32768 以上），否则流量统计和防火墙会误伤其他连接。
-- 路由器开端口和猜端口已上线（66ea787）。真机确认：会话中路由器多一条 `TailRemote Assist`，结束后立刻删除；没人理 UAC 提示时约 2 分钟后照样出码。用户已从真实的公司网络连上并确认没问题。
+## 状态（2026-12-29）
+
+- 已上线，用户从公司网络连过，确认没问题。真机（RX 5700）验证过：出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
+- 真机实测（同城直连）：传文件约 10 MB/s，走 VPS 是 2.8 MB/s；传输时画面不卡，被控端 CPU 约占一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
+- 没测过：两台不同网络的电脑之间直传大文件；`deploy.sh install` 用真实域名签证书。
+- 原因未查明：真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
+- 没买代码签名证书（用户决定），所以下载后双击会有 SmartScreen 提示。
