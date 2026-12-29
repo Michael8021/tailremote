@@ -81,7 +81,7 @@ static void open_channel(tailrtc_sctp_t *sctp, uint16_t stream_id, const char *l
 }
 
 /* Both directions at once, each with a message from the person every 50 ms. */
-static uint64_t transfer(const char *name, uint32_t bytes_per_ms, uint32_t delay_ms, uint32_t lose_one_in, uint64_t total)
+static uint64_t transfer(const char *name, uint32_t bytes_per_ms, uint32_t delay_ms, uint32_t lose_one_in, uint32_t queue_ms, uint64_t total, uint32_t late_ms)
 {
     uint64_t now = 5000000u;
     link_t links[2];
@@ -94,7 +94,7 @@ static uint64_t transfer(const char *name, uint32_t bytes_per_ms, uint32_t delay
         links[i].now_us = sides[i].now_us = &now;
         links[i].bytes_per_ms = bytes_per_ms;
         links[i].delay_ms = delay_ms;
-        links[i].queue_ms = 60u;
+        links[i].queue_ms = queue_ms;
         links[i].seed = 7u + (uint32_t)i;
         sides[i].out = &links[i];
         tailrtc_sctp_config_t cfg = { 0 };
@@ -149,8 +149,8 @@ static uint64_t transfer(const char *name, uint32_t bytes_per_ms, uint32_t delay
         CHECK(!sides[i].broken && sides[i].received == total && sides[i].inputs > 5);
         printf("  %s: %.1f of %.1f MB/s, input at most %u ms late, %u packets lost\n", name, (double)total / 1000.0 / (double)ms,
                bytes_per_ms / 1000.0, (unsigned)(sides[i].worst_input_ms - delay_ms), links[1 - i].lost);
-        /* What waits in the network's own queue cannot be overtaken, but our queue of a megabyte must be. */
-        CHECK(sides[i].worst_input_ms < delay_ms + (links[1 - i].lost ? 1000u : 150u));
+        /* What waits in the network's own queue cannot be overtaken, so that has to stay short as well. */
+        CHECK(sides[i].worst_input_ms < delay_ms + late_ms);
         tailrtc_sctp_destroy(sides[i].sctp);
         free(links[i].pkts);
     }
@@ -161,8 +161,9 @@ void test_sctp_bulk_transfer(void)
 {
     uint64_t total = 1024u * 16384u;
     /* Close by, only the link limits; far away, a quarter megabyte per round trip. */
-    CHECK(transfer("12 ms away", 10000u, 6u, 0u, total) < total / 10000u * 3u / 2u);
-    CHECK(transfer("200 ms away", 10000u, 100u, 0u, total) < total / 262u);
-    CHECK(transfer("slow link", 1500u, 10u, 0u, total / 4u) < total / 4u / 1500u * 2u);
-    CHECK(transfer("1% loss", 10000u, 6u, 100u, total) < total / 1000u);
+    CHECK(transfer("12 ms away", 10000u, 6u, 0u, 60u, total, 60u) < total / 10000u * 3u / 2u);
+    CHECK(transfer("200 ms away", 10000u, 100u, 0u, 60u, total, 60u) < total / 262u);
+    CHECK(transfer("slow link", 1500u, 10u, 0u, 60u, total / 4u, 60u) < total / 4u / 1500u * 2u);
+    CHECK(transfer("slow link with a long queue", 1250u, 10u, 0u, 500u, total / 4u, 60u) < total / 4u / 1250u * 2u);
+    CHECK(transfer("1% loss", 10000u, 6u, 100u, 60u, total, 1000u) < total / 1000u);
 }

@@ -296,6 +296,7 @@ static void sctp_open_bulk(tailrtc_sctp_t *sctp, uint16_t stream_id)
         sctp->rx_ooo_cap = (uint32_t)sizeof(bulk->rx_ooo);
         sctp->rx_window = SCTP_BULK_RWND;
         sctp->bulk = bulk;
+        sctp->cwnd = SCTP_BULK_MIN_CWND; /* A slow line would lose most of a larger first burst. */
     }
     atomic_store_explicit(&sctp->bulk_stream_id_atomic, stream_id, memory_order_release);
     atomic_store_explicit(&sctp->bulk_open_atomic, 1, memory_order_release);
@@ -634,6 +635,38 @@ void sctp_note_rtt(tailrtc_sctp_t *sctp, uint64_t rtt_ms)
     if (sctp->srtt_ms == 0u) sctp->srtt_ms = 1u;
 }
 
+/* Files fill whatever queue the network has, and the picture and the input wait in the same one.
+ * So the window follows the delay: it shrinks to what keeps that queue short, without waiting for loss. */
+static void sctp_limit_queue(tailrtc_sctp_t *sctp, uint64_t rtt_ms, uint32_t idx, uint64_t now_ms)
+{
+    if (rtt_ms == 0u) rtt_ms = 1u;
+    if (now_ms - sctp->base_since_ms >= SCTP_BASE_RTT_PERIOD_MS) { /* The way there may have changed. */
+        sctp->base_rtt_ms[1] = sctp->base_rtt_ms[0];
+        sctp->base_rtt_ms[0] = 0u;
+        sctp->base_since_ms = now_ms;
+    }
+    if (sctp->base_rtt_ms[0] == 0u || rtt_ms < sctp->base_rtt_ms[0]) sctp->base_rtt_ms[0] = rtt_ms;
+    if (!sctp->bulk) return;
+    uint64_t base = sctp->base_rtt_ms[0];
+    if (sctp->base_rtt_ms[1] != 0u && sctp->base_rtt_ms[1] < base) base = sctp->base_rtt_ms[1];
+    uint64_t wanted = base + SCTP_BULK_QUEUE_MS;
+    sctp->queue_full = rtt_ms > wanted;
+
+    if ((int32_t)(idx - sctp->round_from) < 0) return;
+    if (sctp->round_rtt_ms == 0u) sctp->round_end = sctp->tx_next_send;
+    if (sctp->round_rtt_ms == 0u || rtt_ms < sctp->round_rtt_ms) sctp->round_rtt_ms = rtt_ms;
+    if ((int32_t)(idx - sctp->round_end) < 0) return;
+    if (sctp->round_rtt_ms > wanted) {
+        uint32_t cwnd = (uint32_t)(sctp->cwnd * wanted / sctp->round_rtt_ms);
+        if (cwnd < sctp->cwnd / 2u) cwnd = sctp->cwnd / 2u;
+        if (cwnd < SCTP_BULK_MIN_CWND) cwnd = SCTP_BULK_MIN_CWND;
+        if (cwnd < sctp->cwnd) sctp->cwnd = cwnd;
+        sctp->ssthresh = sctp->cwnd;
+        sctp->round_from = sctp->tx_next_send;
+    }
+    sctp->round_rtt_ms = 0u;
+}
+
 uint64_t sctp_base_rto_ms(const tailrtc_sctp_t *sctp)
 {
     uint64_t spread = 4u * sctp->rttvar_ms;
@@ -692,6 +725,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     /* One packet alone may be acknowledged late on purpose, so it only gives a first idea of the way. */
     if ((newly_acked_chunks >= 2u || sctp->srtt_ms == 0u) && rtt_from_ms != 0u && now_ms >= rtt_from_ms) {
         sctp_note_rtt(sctp, now_ms - rtt_from_ms);
+        sctp_limit_queue(sctp, now_ms - rtt_from_ms, sctp->tx_tail - 1u, now_ms);
     }
     if (sctp->in_recovery && sctp_tsn_le(sctp->recover_tsn, cum_tsn)) {
         sctp->in_recovery = 0;
@@ -787,7 +821,7 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
     }
 
     /* Grow cwnd on acked bytes; beyond ssthresh by one chunk per window */
-    if (newly_acked_bytes > 0 && !sctp->in_recovery) {
+    if (newly_acked_bytes > 0 && !sctp->in_recovery && !sctp->queue_full) {
         if (sctp->cwnd < sctp->ssthresh) {
             sctp->cwnd += newly_acked_bytes;
         } else {

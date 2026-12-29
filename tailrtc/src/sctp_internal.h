@@ -53,6 +53,9 @@
 #define SCTP_DEFAULT_RWND      262144u
 /* For the "files" DataChannel, allocated once a peer opens it. */
 #define SCTP_BULK_RWND         262144u
+#define SCTP_BULK_QUEUE_MS     10u /* How long bulk data may make the network's own queue. */
+#define SCTP_BULK_MIN_CWND     (16u * SCTP_MAX_CHUNK_PAYLOAD)
+#define SCTP_BASE_RTT_PERIOD_MS 300000u
 #define SCTP_BULK_TX_CHUNKS    (SCTP_TX_WINDOW / 2u) /* The rest stays free for input and control. */
 
 typedef enum {
@@ -140,6 +143,12 @@ struct tailrtc_sctp_s {
     uint64_t rttvar_ms;
     int in_recovery;
     uint32_t recover_tsn; /* The window shrinks once for all losses up to here. */
+    uint64_t base_rtt_ms[2]; /* Shortest of this period and the one before. 0: none yet. */
+    uint64_t base_since_ms;
+    uint64_t round_rtt_ms; /* Shortest of this round. 0: none yet. */
+    uint32_t round_from;   /* Chunks sent before this one still met the queue of the window before. */
+    uint32_t round_end;
+    int queue_full;        /* The latest answer took too long for the window to grow. */
     uint64_t sack_expire_ms;
     int sack_pending;
     int in_feed;
