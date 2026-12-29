@@ -237,12 +237,14 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 		switch name {
 		case "state":
 			s.serveState(w, r)
-		case "", "portal.js", "portal.css", "files.js", "viewer.js":
+		case "", "get", "get.css", "portal.js", "portal.css", "files.js", "viewer.js":
 			if name == "" {
 				name = "index.html"
+			} else if name == "get" {
+				name = "get.html"
 			}
 			w.Header().Set("Content-Security-Policy",
-				"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+				"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 			w.Header().Set("Cache-Control", "no-cache")
 			serveFile(w, r, filepath.Join(s.cfg.portalDir, name))
 		default:

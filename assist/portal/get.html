@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <meta http-equiv="refresh" content="1;url=/download" />
+    <title>让别人远程帮你</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="stylesheet" href="/assist/portal.css" />
+    <link rel="stylesheet" href="/assist/get.css" />
+  </head>
+  <body>
+    <header><img src="/icon.svg" alt="" width="36" height="36" />远程协助</header>
+    <main>
+      <h1>正在下载，接着照图做</h1>
+      <p class="again"><a href="/download">没有开始下载？点这里</a></p>
+      <ol>
+        <li>
+          <h2>打开下载好的 TailRemote.exe</h2>
+          <div class="scene">
+            <div class="file hit" aria-hidden="true"><img src="/icon.svg" alt="" width="40" height="40" /><span>TailRemote.exe</span></div>
+          </div>
+          <h3>如果出现蓝色窗口，先点“更多信息”，再点“仍要运行”</h3>
+          <div class="scene pair" aria-hidden="true">
+            <div class="guard"><strong>Windows 已保护你的电脑</strong><span class="more hit">更多信息</span><span class="btn">不运行</span></div>
+            <div class="guard"><strong>Windows 已保护你的电脑</strong><span class="app">应用：TailRemote.exe</span><span class="btn hit">仍要运行</span><span class="btn">不运行</span></div>
+          </div>
+        </li>
+        <li>
+          <h2>点“远程协助”</h2>
+          <div class="scene cut"><div class="panel" aria-hidden="true">
+            <div class="bar-top"><span class="state"><b class="dot good"></b>就绪</span><span class="tabs"><span class="tab on"><b class="dot"></b>Tailscale</span><span class="tab"><b class="dot"></b>LAN / VPN</span><span class="tab hit"><b class="dot"></b>远程协助</span></span><span class="win"><i class="min"></i><i class="close"></i></span></div>
+          </div></div>
+        </li>
+        <li>
+          <h2>点“获取连接码”</h2>
+          <div class="scene"><div class="panel" aria-hidden="true">
+            <div class="bar-top"><span class="state"><b class="dot good"></b>就绪</span><span class="tabs"><span class="tab"><b class="dot"></b>Tailscale</span><span class="tab"><b class="dot"></b>LAN / VPN</span><span class="tab on"><b class="dot"></b>远程协助</span></span><span class="win"><i class="min"></i><i class="close"></i></span></div>
+            <div class="section">共享此电脑</div><div class="card"><strong>请人远程帮我</strong><span class="btn main hit">获取连接码</span></div>
+          </div></div>
+        </li>
+        <li>
+          <h2>弹出提示时，点“是”</h2>
+          <div class="scene">
+            <div class="uac" aria-hidden="true">
+              <div class="uac-top">用户账户控制</div>
+              <p>你要允许来自未知发布者的此应用对你的设备进行更改吗？</p>
+              <strong>TailRemote.exe</strong>
+              <div class="uac-buttons"><span class="yes hit">是</span><span>否</span></div>
+            </div>
+          </div>
+        </li>
+        <li>
+          <h2>把这 6 位数字告诉帮你的人</h2>
+          <div class="scene"><div class="panel" aria-hidden="true">
+            <div class="bar-top"><span class="state"><b class="dot good"></b>就绪</span><span class="tabs"><span class="tab"><b class="dot"></b>Tailscale</span><span class="tab"><b class="dot"></b>LAN / VPN</span><span class="tab on"><b class="dot"></b>远程协助</span></span><span class="win"><i class="min"></i><i class="close"></i></span></div>
+            <div class="section">共享此电脑</div><div class="card"><strong class="number">738 204</strong><span class="btn">取消</span><span class="btn main">复制</span></div>
+          </div></div>
+        </li>
+      </ol>
+    </main>
+  </body>
+</html>

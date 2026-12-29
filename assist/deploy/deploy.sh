@@ -126,11 +126,12 @@ stun() {
 }
 sum() { shasum -a 256 | cut -c1-64; }
 check() {
-  local file
+  local file page
   remote 'sleep 2; systemctl is-active --quiet "$NAME"' || { echo "The relay does not run." >&2; return 1; }
   [ "$(get /download | sum)" = "$(sum < "$work/stage/download/TailRemote.exe")" ] || { echo "/download is not the new exe." >&2; return 1; }
-  for file in index.html portal.js files.js viewer.js; do
-    [ "$(get "/assist/${file#index.html}" | sum)" = "$(sum < "$work/stage/portal/$file")" ] || { echo "/assist/$file is not the new one." >&2; return 1; }
+  for file in index.html get.html portal.js files.js viewer.js; do
+    page=${file#index.html}
+    [ "$(get "/assist/${page%.html}" | sum)" = "$(sum < "$work/stage/portal/$file")" ] || { echo "/assist/$file is not the new one." >&2; return 1; }
   done
   # Not a failure: the network this runs in may be the one that blocks UDP.
   local port
