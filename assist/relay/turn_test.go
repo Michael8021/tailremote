@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/pion/logging"
 	"github.com/pion/turn/v4"
 )
@@ -87,6 +92,98 @@ func TestTURNCredentialsEndWithSession(t *testing.T) {
 		t.Fatal("credentials outlived the session")
 	}
 	eventually(t, "the live relay to stop", func() bool { return !arrives() })
+}
+
+// A host without UDP borrows a port here. It can answer only who asked, and TURN reaches that
+// port but nothing else on this server.
+func TestDetour(t *testing.T) {
+	f := newFixture(t)
+	port, alt := freePort(t), freePort(t)
+	srv, err := startTURN(turnConfig{listenIP: "127.0.0.1", publicIP: "127.0.0.1", port: port, altPort: alt,
+		minPort: 30200, maxPort: 30240}, f.s.hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.Close() })
+	c, _, _ := f.active()
+	f.s.hub.mu.Lock()
+	var user, pass, key string
+	for _, a := range f.s.hub.agents {
+		user, pass, key = a.turnUser, a.turnPass, a.key
+	}
+	f.s.hub.mu.Unlock()
+
+	dial := func(key string) (*websocket.Conn, message) {
+		ws, _, err := websocket.Dial(t.Context(), strings.Replace(f.url, "http", "ws", 1)+"/assist/agent", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ws.CloseNow() })
+		b, _ := json.Marshal(message{Type: "media", Key: key})
+		_ = ws.Write(t.Context(), websocket.MessageText, b)
+		var m message
+		if _, b, err := ws.Read(t.Context()); err == nil {
+			_ = json.Unmarshal(b, &m)
+		}
+		return ws, m
+	}
+	if _, m := dial("wrong"); m.Port != 0 {
+		t.Fatal("a stranger got a port")
+	}
+	ws, m := dial(key)
+	if m.Type != "media" || m.Address != "127.0.0.1" || m.Port == 0 {
+		t.Fatalf("no port: %+v", m)
+	}
+	to := &net.UDPAddr{IP: net.ParseIP(m.Address), Port: m.Port}
+	check := append([]byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42}, make([]byte, 12)...)
+
+	stranger, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stranger.Close()
+	_, _ = stranger.WriteTo([]byte("not an ICE check"), to)
+
+	server := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	relay, err := allocate(t, server, user, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relay.WriteTo(check, to); err != nil {
+		t.Fatal(err)
+	}
+	kind, b, err := ws.Read(t.Context())
+	if err != nil || kind != websocket.MessageBinary || !bytes.Equal(b[1:], check) {
+		t.Fatal("wrong first datagram", kind, b, err)
+	}
+	_ = ws.Write(t.Context(), websocket.MessageBinary, []byte{7, 'n', 'o'}) // Nobody has this number.
+	_ = ws.Write(t.Context(), websocket.MessageBinary, append([]byte{b[0]}, "answer"...))
+	buf := make([]byte, 64)
+	_ = relay.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if n, _, err := relay.ReadFrom(buf); err != nil || string(buf[:n]) != "answer" {
+		t.Fatal("no answer", string(buf[:n]), err)
+	}
+
+	service, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	_, _ = relay.WriteTo(check, service.LocalAddr())
+	_ = service.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, _, err := service.ReadFrom(buf); err == nil {
+		t.Fatal("TURN reached another service on this server")
+	}
+
+	c.post("/assist/end", struct{}{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, err := ws.Read(ctx); err == nil || ctx.Err() != nil {
+		t.Fatal("the link outlived the session")
+	}
+	if _, m := dial(key); m.Port != 0 {
+		t.Fatal("a port after the session")
+	}
 }
 
 // Idle connections are free for a stranger, so they may not pile up.

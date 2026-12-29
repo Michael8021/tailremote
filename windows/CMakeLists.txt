@@ -157,6 +157,8 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
   assist/Assist.cpp
+  assist/AssistDetour.cpp
+  assist/AssistSocket.cpp
   assist/AssistTunnel.cpp
 )
 set(TAILREMOTE_ASSIST_SERVER "" CACHE STRING "Remote assist relay host name; empty leaves the feature out")

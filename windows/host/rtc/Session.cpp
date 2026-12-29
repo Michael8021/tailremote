@@ -267,6 +267,22 @@ void Session::syncAudioLocked(bool wantAudio) {
     }
 }
 
+// Keeps what is known when the server does not answer.
+bool Session::findPublicAddress(int timeoutMs) {
+    tailrtc_public_addr_t found{};
+    if (rtc_.stunIp_.empty() || tailrtc_gather_srflx(transport_, rtc_.stunIp_.c_str(), rtc_.stunPort_,
+                                                     rtc_.stunAltPort_, timeoutMs, &found) != 0) {
+        return false;
+    }
+    const auto line = [&](const char* start, uint16_t port) {
+        return start + std::string(found.ip) + " " + std::to_string(port) + " typ srflx raddr 0.0.0.0 rport 0\r\n";
+    };
+    publicCandidates_ = line("a=candidate:99 1 udp 1694498815 ", found.port);
+    // Two ports tell the viewer that this network gives every destination another one.
+    if (found.alt_port != found.port) publicCandidates_ += line("a=candidate:98 1 udp 1694498559 ", found.alt_port);
+    return true;
+}
+
 bool Session::answer(const std::string& offer, const std::vector<std::string>& hostIps, bool audio,
                      std::string& sdpOut, std::string& errOut,
                      const std::string& codec, const std::string& preferredCodec, bool direct,
@@ -322,20 +338,14 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
-        char publicIp[64]{};
-        uint16_t publicPort = 0;
-        const bool hasPublic = !rtc_.stunIp().empty() &&
-            tailrtc_gather_srflx(transport_, rtc_.stunIp().c_str(), rtc_.stunPort(), 1500,
-                                 publicIp, sizeof(publicIp), &publicPort) == 0;
+        if (!findPublicAddress(1500) && rtc_.detour_) {
+            detour_ = rtc_.detour_(tailrtc_local_port(transport_), detourCandidate_);
+        }
         int rc = tailrtc_handle_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "Invalid SDP offer (code " + std::to_string(rc) + ")";
             return false;
-        }
-        if (hasPublic) {
-            publicCandidate_ = "a=candidate:99 1 udp 1694498815 " + std::string(publicIp) + " " +
-                               std::to_string(publicPort) + " typ srflx raddr 0.0.0.0 rport 0\r\n";
         }
         offered_.store(true, std::memory_order_release);
         rateConfigured_ = true;
@@ -361,6 +371,8 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         startVideoLocked(encCodec, h264Profile, fitPolicy_, hdrPipeline);
         syncAudioLocked(audio && st.audio_enabled != 0);
     } else {
+        // The network may have changed since, or not have answered then.
+        findPublicAddress(1000);
         int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                            answerBuf.data(), answerBuf.size());
         if (rc != 0) {
@@ -374,7 +386,7 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
 
     answerBuf.resize(std::strlen(answerBuf.c_str()));
     const auto at = answerBuf.find("a=end-of-candidates");
-    if (at != std::string::npos) answerBuf.insert(at, publicCandidate_);
+    if (at != std::string::npos) answerBuf.insert(at, publicCandidates_ + detourCandidate_);
     sdpOut = std::move(answerBuf);
     return true;
 }

@@ -55,6 +55,7 @@ type config struct {
 	publicIP     string
 	turnHost     string
 	turnPort     int
+	stunAltPort  int
 	webDir       string
 	portalDir    string
 	passwordHash []byte
@@ -371,8 +372,12 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	var pageID string
 	if v := s.viewerLocked(r); v != nil && v.agent != nil && v.agent.state == stateActive {
 		addr := net.JoinHostPort(s.cfg.turnHost, fmt.Sprint(s.cfg.turnPort))
+		stun := []string{"stun:" + addr}
+		if s.cfg.stunAltPort != 0 {
+			stun = append(stun, "stun:"+net.JoinHostPort(s.cfg.turnHost, fmt.Sprint(s.cfg.stunAltPort)))
+		}
 		ice = []map[string]any{
-			{"urls": []string{"stun:" + addr}},
+			{"urls": stun},
 			{
 				"urls":     []string{"turn:" + addr + "?transport=udp", "turn:" + addr + "?transport=tcp"},
 				"username": v.agent.turnUser, "credential": v.agent.turnPass,
@@ -484,6 +489,7 @@ func main() {
 	flag.StringVar(&cfg.publicIP, "public-ip", "", "public IPv4 address for TURN")
 	flag.StringVar(&cfg.turnHost, "turn-host", "", "host name viewers use for STUN/TURN (default: public IP)")
 	flag.IntVar(&cfg.turnPort, "turn-port", 3478, "STUN/TURN port, UDP and TCP")
+	flag.IntVar(&cfg.stunAltPort, "stun-alt-port", 0, "second UDP port, to tell NATs that change ports (0: none)")
 	flag.StringVar(&cfg.webDir, "web", "web", "TailRemote web client")
 	flag.StringVar(&cfg.portalDir, "portal", "portal", "assist pages")
 	flag.BoolVar(&cfg.relayOnly, "relay-only", false, "force media through TURN (testing)")
@@ -527,7 +533,7 @@ func main() {
 		log.Fatal(err)
 	}
 	turnServer, err := startTURN(turnConfig{
-		listenIP: *turnListen, publicIP: cfg.publicIP, port: cfg.turnPort,
+		listenIP: *turnListen, publicIP: cfg.publicIP, port: cfg.turnPort, altPort: cfg.stunAltPort,
 		minPort: uint16(*minPort), maxPort: uint16(*maxPort), allowPrivate: *privatePeers,
 	}, s.hub)
 	if err != nil {

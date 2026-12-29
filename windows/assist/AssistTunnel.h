@@ -1,4 +1,5 @@
 #pragma once
+#include "AssistSocket.h"
 #include <winsock2.h>
 #include <atomic>
 #include <condition_variable>
@@ -11,12 +12,6 @@
 #include <vector>
 
 namespace tv::assist {
-
-struct Endpoint {
-    std::wstring host;
-    uint16_t port = 443;
-    bool secure = true;
-};
 
 enum class Event {
     Code,    // A new connection code; any earlier request is void.
@@ -38,6 +33,7 @@ public:
     Tunnel& operator=(const Tunnel&) = delete;
 
     void allow(uint16_t port, const std::string& token);
+    std::string key(); // Names this session to the relay. Empty before the first code.
 
 private:
     struct Stream;
@@ -55,7 +51,6 @@ private:
     void drop(uint32_t id);
     void closeStreams();
     void closeSocket();
-    void* socket();
     bool send(const std::string& data, bool text);
     bool sendFrame(uint8_t kind, uint32_t id, const char* data = nullptr, size_t size = 0);
     bool sleepUnlessStopping(int ms);
@@ -66,15 +61,11 @@ private:
 
     std::mutex mutex_; // Guards everything down to workers_.
     std::condition_variable changed_;
-    void* session_ = nullptr;
-    void* connection_ = nullptr;
-    void* request_ = nullptr;
-    void* socket_ = nullptr;
     std::string key_;
     std::vector<std::shared_ptr<Stream>> streams_;
     int workers_ = 0;
 
-    std::mutex sendMutex_;
+    RelaySocket socket_;
     std::atomic<uint16_t> port_{0};
     std::atomic<uint64_t> lastReceived_{0};
     std::atomic<uint64_t> stopAt_{0};

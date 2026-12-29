@@ -716,6 +716,7 @@ static void *io_thread_main(void *arg)
 
                 tailrtc_pkt_kind_t kind = tailrtc_demux_packet(rx_buf, (size_t)n);
                 if (kind == TAILRTC_PKT_STUN) {
+                    if (tailrtc_srflx_input(rtc, rx_buf, (size_t)n)) continue;
                     if (handle_rx_stun(rtc, rx_buf, (size_t)n, &from, from_len)) {
                         break;
                     }
@@ -762,6 +763,7 @@ static void *io_thread_main(void *arg)
 
         tx_backpressure = tailrtc_drain_tx_slab(rtc);
 
+        tailrtc_srflx_tick(rtc, now);
         int ice_up = atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed);
         uint64_t stun_interval = !ice_up ? 50ULL :
             (has_unverified_pending_peer(rtc) ? 250ULL : 5000ULL);

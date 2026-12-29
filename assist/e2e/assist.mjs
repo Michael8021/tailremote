@@ -1,6 +1,7 @@
 // End to end: real relay, real web client in Chromium, and an assist host.
-//   node assist.mjs --relay <bin> --host <TailRemote.exe | devhost> [--engine <bin> --video <h264>] [--relay-only | --find-direct]
+//   node assist.mjs --relay <bin> --host <TailRemote.exe | devhost> [--engine <bin> --video <h264>] [--relay-only | --find-direct | --no-udp]
 // --find-direct: only the relay works at first; the session must move to a direct path once there is one.
+// --no-udp: the host's network blocks UDP; its media must come through a WebSocket.
 import { chromium } from 'playwright';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -12,7 +13,9 @@ import { parseArgs } from 'node:util';
 const { values: opt } = parseArgs({
   options: {
     relay: { type: 'string' }, host: { type: 'string' }, engine: { type: 'string' }, video: { type: 'string' },
-    'relay-only': { type: 'boolean', default: false }, 'find-direct': { type: 'boolean', default: false }, port: { type: 'string', default: '18790' },
+    'relay-only': { type: 'boolean', default: false }, 'find-direct': { type: 'boolean', default: false },
+    'no-udp': { type: 'boolean', default: false }, // Used by nat.sh:
+    public: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, port: { type: 'string', default: '18790' },
     channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false },
   },
 });
@@ -22,10 +25,14 @@ const label = opt.zh ? { get: '获取连接码', copy: '复制', cancel: '取消
   : { get: 'Get code', copy: 'Copy', cancel: 'Cancel', end: 'End' };
 const repo = fileURLToPath(new URL('../..', import.meta.url));
 const here = fileURLToPath(new URL('.', import.meta.url));
-const origin = `http://127.0.0.1:${opt.port}`;
-// The Windows host always asks port 3478; other hosts leave it free for a local relay.
-const turnPort = windows ? 3478 : Number(opt.port) - 5000;
-const lan = Object.values(networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address))?.address ?? '127.0.0.1';
+const address = opt.public ?? '127.0.0.1';
+const origin = `http://${address}:${opt.port}`;
+// The Windows host always asks ports 3478 and 30140; other hosts leave them free for a local relay.
+const stunPort = windows ? 3478 : Number(opt.port) - 5000;
+const stunAltPort = windows ? 30140 : stunPort + 90;
+const turnPort = opt['no-udp'] ? stunPort + 1 : stunPort; // Nobody answers the host then.
+const lan = opt.public ?? Object.values(networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address))?.address ?? '127.0.0.1';
+const mode = ['relay-only', 'find-direct', 'no-udp'].find((m) => opt[m]) ?? 'direct';
 const temp = mkdtempSync(join(tmpdir(), 'assist-'));
 const password = 'correct horse battery';
 const children = [];
@@ -47,16 +54,17 @@ async function until(check, what, ms = 25000) {
 }
 function assert(ok, what) { if (!ok) throw new Error(what); }
 const ui = (...args) => execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'panel.ps1'), ...args], { encoding: 'utf8' });
-const shot = (name) => opt.shots && ui('shot', resolve(opt.shots, `${opt.zh ? 'zh' : 'en'}-${opt['relay-only'] ? 'relay' : 'direct'}-${name}.png`));
+const shot = (name) => opt.shots && ui('shot', resolve(opt.shots, `${opt.zh ? 'zh' : 'en'}-${mode}-${name}.png`));
 
 let relay, host, browser, page;
 try {
   const hash = spawnSync(opt.relay, ['-hash-password'], { input: password + '\n', encoding: 'utf8' }).stdout;
   writeFileSync(join(temp, 'hash'), hash);
   relay = start(opt.relay, [
-    '-listen', `127.0.0.1:${opt.port}`, '-origin', origin, '-public-ip', lan, '-turn-port', String(turnPort),
-    '-web', join(repo, 'web'), '-portal', join(repo, 'assist/portal'), '-password-file', join(temp, 'hash'), '-allow-private-peers',
-    '-relay-min', String(turnPort + 100), '-relay-max', String(turnPort + 140), ...(opt['relay-only'] ? ['-relay-only'] : []),
+    '-listen', `${address}:${opt.port}`, '-origin', origin, '-public-ip', lan, '-turn-port', String(turnPort),
+    '-web', join(repo, 'web'), '-portal', join(repo, 'assist/portal'), '-password-file', join(temp, 'hash'), ...(opt.public ? ['-turn-listen', opt.public] : ['-allow-private-peers']),
+    '-relay-min', String(turnPort + 100), '-relay-max', String(turnPort + 140),
+    ...(opt['no-udp'] ? [] : ['-stun-alt-port', String(stunAltPort)]), ...(opt['relay-only'] ? ['-relay-only'] : []),
   ]);
   await until(() => relay.log.includes('assist relay'), 'relay start');
 
@@ -82,11 +90,14 @@ try {
     ui('press', 'TabTailscale'); // The session must bring its own tab back.
   } else {
     host = start(opt.host, ['-relay', `${origin.replace('http', 'ws')}/assist/agent`, '-engine', opt.engine, '-stun-ip', lan,
-      '-stun-port', String(turnPort), '-host-ip', lan, '-video', opt.video]);
+      '-stun-port', String(stunPort), '-stun-alt-port', String(stunAltPort), '-host-ip', opt['host-ip'] ?? lan, '-video', opt.video]);
     code = (await until(() => host.log.match(/CODE (\d{6})/), 'code'))[1];
   }
 
-  browser = await chromium.launch({ channel: opt.channel, args: ['--autoplay-policy=no-user-gesture-required'] });
+  browser = await chromium.launch({
+    ...(opt.browser ? { executablePath: opt.browser } : { channel: opt.channel }),
+    args: ['--autoplay-policy=no-user-gesture-required', '--unsafely-treat-insecure-origin-as-secure=' + origin],
+  });
   const context = await browser.newContext({ viewport: { width: 1000, height: 640 } });
   page = await context.newPage();
   const problems = [];
@@ -109,9 +120,17 @@ try {
   let sessionID;
   let blocked = opt['find-direct'];
   const attempts = [];
+  // Neither side learns where the other really is.
+  const hide = (sdp) => sdp.replace(/^(a=candidate:(?:\S+ ){4})\S+ (\d+) typ (host|srflx).*$/gm, '$1192.0.2.1 $2 typ $3');
+  if (opt['no-udp']) {
+    await page.route(/\/api\/(offer|sessions\/[^/]+\/audio)$/, async (route) => {
+      const body = route.request().postDataJSON();
+      const response = await route.fetch({ postData: { ...body, sdp: hide(body.sdp.replaceAll('typ relay', 'typ srflx')) } });
+      const answer = await response.json();
+      await route.fulfill({ response, json: { ...answer, sdp: hide(answer.sdp) } });
+    });
+  }
   if (blocked) {
-    // During a search neither side learns where the other really is.
-    const hide = (sdp) => sdp.replace(/^(a=candidate:(?:\S+ ){4})\S+ (\d+) typ (host|srflx).*$/gm, '$1192.0.2.1 $2 typ $3');
     await page.route(/\/api\/sessions\/[^/]+\/audio$/, async (route) => {
       const hidden = blocked;
       const body = route.request().postDataJSON();
@@ -133,8 +152,16 @@ try {
   await page.mouse.move(400, 300);
   await page.mouse.click(420, 320);
   await page.waitForTimeout(5000);
+  const pathShown = () => page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()).then((s) => s.networkPath), sessionID);
+  if (opt['no-udp']) {
+    await page.waitForTimeout(10000);
+    assert(await pathShown() === 'peer-relay · UDP blocked on their network', 'wrong reason: ' + await pathShown());
+  }
+  if (opt.expect) {
+    let seen;
+    await until(async () => (seen = await pathShown()) === opt.expect, `path "${opt.expect}"`, 25000).catch((e) => { throw new Error(`${e.message}, last seen "${seen}"`); });
+  }
   if (opt['find-direct']) {
-    const pathShown = () => page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()).then((s) => s.networkPath), sessionID);
     assert(await pathShown() === 'peer-relay', 'did not start on the relay');
     await page.evaluate(() => {
       window.__gap = 0;
@@ -147,7 +174,7 @@ try {
     await until(() => attempts.length >= 1, 'first search for a direct path', 40000);
     await page.waitForTimeout(14000);
     const failedSearchGapMs = await gap();
-    assert(await pathShown() === 'peer-relay', 'left the relay without a direct path');
+    assert(await pathShown() === 'peer-relay · no direct path found', 'left the relay without a direct path: ' + await pathShown());
     blocked = false;
     const open = Date.now();
     await until(async () => await pathShown() === 'direct', 'switch to the direct path', 40000);
@@ -172,12 +199,13 @@ try {
   console.log(JSON.stringify({ firstFrameMs, ...stats }));
   assert(stats.decoded > 0, 'no video decoded');
   assert(stats.inputSent > 0, 'no input sent');
-  assert(answer.includes('typ srflx'), 'host did not offer its public address');
+  assert(opt['no-udp'] || opt.expect?.includes('UDP') || answer.includes('typ srflx'), 'host did not offer its public address');
+  if (opt['no-udp']) assert(stats.remote === 'relay' && stats.decoded > 200, 'media did not come through the WebSocket');
   // Addresses of any other track are never used, but the host would try them.
   assert(!offer.split('\nm=').slice(2).some((track) => track.includes('a=candidate:')), 'offer carries addresses of unused transports');
   if (opt['relay-only']) assert(stats.local === 'relay', 'media bypassed TURN');
   const shown = await page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()), sessionID);
-  assert(shown.networkPath === ([stats.local, stats.remote].includes('relay') ? 'peer-relay' : 'direct'), 'wrong connection path shown');
+  assert(shown.networkPath.startsWith([stats.local, stats.remote].includes('relay') ? 'peer-relay' : 'direct'), 'wrong connection path shown');
   if (opt.shots) {
     mkdirSync(opt.shots, { recursive: true });
     await page.screenshot({ path: join(opt.shots, 'desktop.png') });

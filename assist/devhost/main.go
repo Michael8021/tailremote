@@ -31,6 +31,7 @@ func main() {
 	engine := flag.String("engine", "", "enginehost binary")
 	stunIP := flag.String("stun-ip", "127.0.0.1", "")
 	stunPort := flag.String("stun-port", "3478", "")
+	stunAlt := flag.String("stun-alt-port", "0", "")
 	hostIP := flag.String("host-ip", "127.0.0.1", "LAN address offered as host candidate")
 	video := flag.String("video", "", "H.264 file")
 	flag.Parse()
@@ -75,12 +76,23 @@ func main() {
 	})
 	var engineIn io.Writer
 	var engineOut *bufio.Reader
+	var key, detourLine string
 	exchange := func(offer string) (string, error) {
 		if _, err := io.WriteString(engineIn, offer+"\x00"); err != nil {
 			return "", err
 		}
 		answer, err := engineOut.ReadString(0)
-		return strings.TrimSuffix(answer, "\x00"), err
+		answer = strings.TrimSuffix(answer, "\x00")
+		if err != nil || answer == "" || strings.Contains(answer, "typ srflx") {
+			return answer, err
+		}
+		if detourLine == "" {
+			if detourLine, err = detour(ctx, *relay, key, enginePort(answer)); err != nil {
+				log.Print("detour: ", err)
+				return answer, nil
+			}
+		}
+		return strings.Replace(answer, "a=end-of-candidates", detourLine+"a=end-of-candidates", 1), nil
 	}
 	h.HandleFunc("POST /api/sessions/s1/audio", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ SDP string }
@@ -106,7 +118,7 @@ func main() {
 				log.Print("viewer ", strings.TrimSpace(line))
 			}
 		}
-		cmd := exec.Command(*engine, *stunIP, *stunPort, *hostIP, *video, "60")
+		cmd := exec.Command(*engine, *stunIP, *stunPort, *stunAlt, *hostIP, *video, "60")
 		cmd.Stderr = os.Stderr
 		stdin, inErr := cmd.StdinPipe()
 		stdout, outErr := cmd.StdoutPipe()
@@ -114,7 +126,7 @@ func main() {
 			http.Error(w, "engine", 500)
 			return
 		}
-		engineIn, engineOut = stdin, bufio.NewReader(stdout)
+		engineIn, engineOut, detourLine = stdin, bufio.NewReader(stdout), ""
 		sdp, err := exchange(in.SDP)
 		if err != nil || sdp == "" {
 			http.Error(w, "engine", 500)
@@ -148,12 +160,13 @@ func main() {
 			}
 			continue
 		}
-		var msg struct{ Type, Code string }
+		var msg struct{ Type, Code, Key string }
 		_ = json.Unmarshal(b, &msg)
 		switch msg.Type {
 		case "ping":
 			say(map[string]string{"type": "pong"})
 		case "code":
+			key = msg.Key
 			log.Print("CODE ", msg.Code)
 		case "request":
 			say(map[string]string{"type": "allow", "token": token})

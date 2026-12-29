@@ -7,6 +7,7 @@
 #include <tailrtc.h>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -24,12 +25,20 @@ struct Rtc {
     bool hevcSupported() const { return hevc_.load(std::memory_order_acquire); }
     bool ensureHevcSupported();
     // Set before any session exists; makes answers carry the public address as well.
-    void setStunServer(std::string ip, uint16_t port) { stunIp_ = std::move(ip); stunPort_ = port; }
-    const std::string& stunIp() const { return stunIp_; }
-    uint16_t stunPort() const { return stunPort_; }
+    // detour() is for a network where the server does not answer over UDP: it finds another way for
+    // the engine's port, open while the result lives, and gives the SDP line for it.
+    using Detour = std::function<std::shared_ptr<void>(uint16_t enginePort, std::string& candidate)>;
+    void setStunServer(std::string ip, uint16_t port, uint16_t altPort, Detour detour) {
+        stunIp_ = std::move(ip);
+        stunPort_ = port;
+        stunAltPort_ = altPort;
+        detour_ = std::move(detour);
+    }
 private:
+    friend class Session;
     std::string stunIp_;
-    uint16_t stunPort_ = 0;
+    uint16_t stunPort_ = 0, stunAltPort_ = 0;
+    Detour detour_;
     std::atomic_bool hevc_{false};
     std::atomic_bool probeStarted_{false};
     std::thread probeThread_;
@@ -105,7 +114,10 @@ private:
     int fps_, maxBitrate_, startBitrate_;
     std::atomic_bool offered_{false};
     bool rateConfigured_ = false;
-    std::string publicCandidate_; // SDP line with this side's public address, for every answer.
+    bool findPublicAddress(int timeoutMs);
+    std::string publicCandidates_; // SDP lines with this side's public address, for every answer.
+    std::string detourCandidate_;
+    std::shared_ptr<void> detour_;
     std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};

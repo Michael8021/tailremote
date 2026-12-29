@@ -8,6 +8,7 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/select.h>
+#include <time.h>
 #endif
 
 #define SRFLX_COOKIE 0x2112A442u
@@ -48,7 +49,7 @@ void tailrtc_punch_ttl(tailrtc_t *rtc, uint64_t now_ms, int begin)
 }
 
 static int parse_binding_response(const uint8_t *pkt, size_t n, const uint8_t tx_id[12],
-                                  char *ip_out, size_t ip_cap, uint16_t *port_out)
+                                  tailrtc_public_addr_t *out, uint16_t *port_out)
 {
     if (n < 20u || tailrtc_rd_be16(pkt) != 0x0101u || tailrtc_rd_be32(pkt + 4) != SRFLX_COOKIE ||
         memcmp(pkt + 8, tx_id, 12) != 0) {
@@ -70,7 +71,7 @@ static int parse_binding_response(const uint8_t *pkt, size_t n, const uint8_t tx
             struct in_addr addr;
             uint16_t port = (uint16_t)(tailrtc_rd_be16(val + 2) ^ (uint16_t)(SRFLX_COOKIE >> 16));
             addr.s_addr = htonl(tailrtc_rd_be32(val + 4) ^ SRFLX_COOKIE);
-            if (port == 0 || !inet_ntop(AF_INET, &addr, ip_out, (socklen_t)ip_cap)) {
+            if (port == 0 || !inet_ntop(AF_INET, &addr, out->ip, sizeof(out->ip))) {
                 return -1;
             }
             *port_out = port;
@@ -81,65 +82,131 @@ static int parse_binding_response(const uint8_t *pkt, size_t n, const uint8_t tx
     return -1;
 }
 
-int tailrtc_gather_srflx(tailrtc_t *rtc, const char *stun_ip4, uint16_t stun_port, int timeout_ms,
-                         char *ip_out, size_t ip_cap, uint16_t *port_out)
-{
-    if (!rtc || !stun_ip4 || !ip_out || !port_out || rtc->io_thread_started) {
-        return -1;
-    }
-    struct sockaddr_storage raw, dest;
-    socklen_t dest_len = 0;
-    memset(&raw, 0, sizeof(raw));
-    struct sockaddr_in *sin = (struct sockaddr_in *)&raw;
-    sin->sin_family = AF_INET;
-    sin->sin_port = htons(stun_port);
-    if (inet_pton(AF_INET, stun_ip4, &sin->sin_addr) != 1 ||
-        tailrtc_normalize_peer_addr(rtc, &raw, &dest, &dest_len) != 0) {
-        return -1;
-    }
+/* A NAT that gives the second server port another mapping would give the peer another one, too. */
+#define SRFLX_RESEND_MS 250u
+#define SRFLX_ALT_WAIT_MS 300u
 
-    uint8_t req[20];
-    memset(req, 0, sizeof(req));
-    tailrtc_wr_be16(req, 0x0001u);
-    tailrtc_wr_be32(req + 4, SRFLX_COOKIE);
-    if (tailrtc_random_bytes(req + 8, 12) != 0) {
+static void srflx_send(tailrtc_t *rtc, uint64_t now)
+{
+    for (int i = 0; i < 2; i++) {
+        uint8_t req[20];
+        struct sockaddr_storage raw, dest;
+        socklen_t dest_len = 0;
+        if (rtc->srflx.stun_port[i] == 0 || rtc->srflx.port[i] != 0) continue;
+        memset(&raw, 0, sizeof(raw));
+        struct sockaddr_in *sin = (struct sockaddr_in *)&raw;
+        sin->sin_family = AF_INET;
+        sin->sin_port = htons(rtc->srflx.stun_port[i]);
+        sin->sin_addr = rtc->srflx.server;
+        if (tailrtc_normalize_peer_addr(rtc, &raw, &dest, &dest_len) != 0) continue;
+        memset(req, 0, sizeof(req));
+        tailrtc_wr_be16(req, 0x0001u);
+        tailrtc_wr_be32(req + 4, SRFLX_COOKIE);
+        memcpy(req + 8, rtc->srflx.tx_id[i], 12);
+        (void)tailrtc_sendto(rtc->sock, req, sizeof(req), 0, (const struct sockaddr *)&dest, dest_len);
+    }
+    rtc->srflx.next_send_ms = now + SRFLX_RESEND_MS;
+}
+
+/* Runs on whichever thread reads the socket: the caller's before the session starts, then the I/O thread. */
+void tailrtc_srflx_tick(tailrtc_t *rtc, uint64_t now_ms)
+{
+    if (!atomic_load_explicit(&rtc->srflx_active, memory_order_acquire)) return;
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    if (atomic_load_explicit(&rtc->srflx_active, memory_order_relaxed) && now_ms >= rtc->srflx.next_send_ms) {
+        srflx_send(rtc, now_ms);
+    }
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+}
+
+int tailrtc_srflx_input(tailrtc_t *rtc, const uint8_t *pkt, size_t n)
+{
+    if (!atomic_load_explicit(&rtc->srflx_active, memory_order_acquire)) return 0;
+    int mine = 0;
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    for (int i = 0; i < 2 && !mine; i++) {
+        tailrtc_public_addr_t got;
+        uint16_t port = 0;
+        if (rtc->srflx.stun_port[i] != 0 &&
+            parse_binding_response(pkt, n, rtc->srflx.tx_id[i], &got, &port) == 0) {
+            if (i == 0) memcpy(rtc->srflx.ip, got.ip, sizeof(rtc->srflx.ip));
+            if (rtc->srflx.port[i] == 0) rtc->srflx.answered_ms = tailrtc_now_ms();
+            rtc->srflx.port[i] = port;
+            mine = 1;
+        }
+    }
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    return mine;
+}
+
+/* The second answer only tells what kind of NAT this is, so it is not worth a long wait. */
+static int srflx_finished(tailrtc_t *rtc, uint64_t now)
+{
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    int done = rtc->srflx.port[0] != 0 &&
+        (rtc->srflx.stun_port[1] == 0 || rtc->srflx.port[1] != 0 || now - rtc->srflx.answered_ms >= SRFLX_ALT_WAIT_MS);
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    return done;
+}
+
+static void srflx_read(tailrtc_t *rtc, int wait_ms)
+{
+    struct timeval tv = { 0, wait_ms * 1000 };
+    fd_set fds;
+    FD_ZERO(&fds);
+#if !defined(_WIN32)
+    if (rtc->sock >= FD_SETSIZE) return;
+#endif
+    FD_SET(rtc->sock, &fds);
+    if (select((int)rtc->sock + 1, &fds, NULL, NULL, &tv) <= 0) return;
+    uint8_t pkt[576];
+    struct sockaddr_storage from;
+    socklen_t from_len = sizeof(from);
+    ssize_t n = tailrtc_recvfrom(rtc->sock, pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &from_len);
+    if (n > 0) (void)tailrtc_srflx_input(rtc, pkt, (size_t)n);
+}
+
+int tailrtc_gather_srflx(tailrtc_t *rtc, const char *stun_ip4, uint16_t stun_port, uint16_t stun_alt_port,
+                         int timeout_ms, tailrtc_public_addr_t *out)
+{
+    struct in_addr server;
+    if (!rtc || !stun_ip4 || !stun_port || !out || inet_pton(AF_INET, stun_ip4, &server) != 1) {
         return -1;
     }
+    memset(out, 0, sizeof(*out));
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    memset(&rtc->srflx, 0, sizeof(rtc->srflx));
+    rtc->srflx.server = server;
+    rtc->srflx.stun_port[0] = stun_port;
+    rtc->srflx.stun_port[1] = stun_alt_port;
+    int failed = tailrtc_random_bytes(rtc->srflx.tx_id[0], sizeof(rtc->srflx.tx_id)) != 0;
+    if (!failed) atomic_store_explicit(&rtc->srflx_active, 1, memory_order_release);
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    if (failed) return -1;
 
     const uint64_t deadline = tailrtc_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 0);
-    uint64_t next_send = 0;
-    for (;;) {
-        uint64_t now = tailrtc_now_ms();
-        if (now >= deadline) {
-            return -1;
-        }
-        if (now >= next_send) {
-            (void)tailrtc_sendto(rtc->sock, req, sizeof(req), 0, (const struct sockaddr *)&dest, dest_len);
-            next_send = now + 250u;
-        }
-        uint64_t until = next_send < deadline ? next_send : deadline;
-        uint64_t wait = until - now;
-        struct timeval tv;
-        tv.tv_sec = (long)(wait / 1000u);
-        tv.tv_usec = (int)((wait % 1000u) * 1000u);
-        fd_set fds;
-        FD_ZERO(&fds);
-#if !defined(_WIN32)
-        if (rtc->sock >= FD_SETSIZE) {
-            return -1;
-        }
+    for (uint64_t now; (now = tailrtc_now_ms()) < deadline && !srflx_finished(rtc, now);) {
+        if (rtc->io_thread_started) {
+#if defined(_WIN32)
+            Sleep(10);
+#else
+            struct timespec pause = { 0, 10 * 1000 * 1000 };
+            (void)nanosleep(&pause, NULL);
 #endif
-        FD_SET(rtc->sock, &fds);
-        if (select((int)rtc->sock + 1, &fds, NULL, NULL, &tv) <= 0) {
-            continue;
-        }
-        uint8_t pkt[576];
-        struct sockaddr_storage from;
-        socklen_t from_len = sizeof(from);
-        ssize_t n = tailrtc_recvfrom(rtc->sock, pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &from_len);
-        if (n > 0 && parse_binding_response(pkt, (size_t)n, req + 8, ip_out, ip_cap, port_out) == 0) {
-            rtc->nat_punch = 1;
-            return 0;
+        } else {
+            tailrtc_srflx_tick(rtc, now);
+            srflx_read(rtc, 20);
         }
     }
+
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    atomic_store_explicit(&rtc->srflx_active, 0, memory_order_release);
+    if (rtc->srflx.port[0] != 0) {
+        memcpy(out->ip, rtc->srflx.ip, sizeof(out->ip));
+        out->port = rtc->srflx.port[0];
+        out->alt_port = rtc->srflx.port[1] != 0 ? rtc->srflx.port[1] : rtc->srflx.port[0];
+        atomic_store_explicit(&rtc->nat_punch, 1, memory_order_release);
+    }
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    return out->port != 0 ? 0 : -1;
 }

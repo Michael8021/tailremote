@@ -1,7 +1,6 @@
 #include "AssistTunnel.h"
 #include "Json.h"
 #include <windows.h>
-#include <winhttp.h>
 #include <ws2tcpip.h>
 #include <algorithm>
 #include <utility>
@@ -13,7 +12,6 @@ constexpr size_t kHeader = 5;
 constexpr size_t kMaxData = 32 * 1024;
 constexpr size_t kWindow = 1024 * 1024;
 constexpr size_t kMaxStreams = 16;
-constexpr uint64_t kSilenceMs = 60000; // The relay pings every 20 s.
 constexpr uint64_t kResumeMs = 55000;  // The relay keeps a lost session for 60 s.
 
 uint32_t readU32(const char* p) {
@@ -115,7 +113,7 @@ void Tunnel::watch() {
         }
         const uint64_t now = GetTickCount64();
         const uint64_t last = lastReceived_;
-        if ((last != 0 && now > last && now - last > kSilenceMs) ||
+        if ((last != 0 && now > last && now - last > RelaySocket::kSilenceMs) ||
             (stopping_ && now - stopAt_ > 1500)) {
             closeSocket();
         }
@@ -124,96 +122,35 @@ void Tunnel::watch() {
 
 bool Tunnel::connect() {
     lastReceived_ = 0;
-    HINTERNET session = WinHttpOpen(L"TailRemote-Assist", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) return false;
-    WinHttpSetTimeouts(session, 10000, 10000, 20000, static_cast<int>(kSilenceMs));
-    HINTERNET connection = WinHttpConnect(session, endpoint_.host.c_str(), endpoint_.port, 0);
-    {
-        std::lock_guard lock(mutex_);
-        session_ = session;
-        connection_ = connection;
-    }
-    if (!connection) return false;
-    HINTERNET request = WinHttpOpenRequest(connection, L"GET", L"/assist/agent", nullptr, WINHTTP_NO_REFERER,
-                                           WINHTTP_DEFAULT_ACCEPT_TYPES, endpoint_.secure ? WINHTTP_FLAG_SECURE : 0);
-    if (!request) return false;
-    {
-        std::lock_guard lock(mutex_);
-        request_ = request;
-    }
-    DWORD status = 0, size = sizeof(status);
-    HINTERNET socket = nullptr;
-    if (WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
-        WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(request, nullptr) &&
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
-        status == HTTP_STATUS_SWITCH_PROTOCOLS) {
-        socket = WinHttpWebSocketCompleteUpgrade(request, 0);
-    }
-    {
-        // closeSocket() may have cancelled the request already.
-        std::lock_guard lock(mutex_);
-        if (request_) WinHttpCloseHandle(std::exchange(request_, nullptr));
-    }
-    if (!socket) return false;
-
+    if (!socket_.open(endpoint_)) return false;
     auto hello = MutJsonDoc::object();
     hello.root().set("type", "hello").set("name", name_);
-    {
-        std::lock_guard lock(mutex_);
-        socket_ = socket;
-        if (port_ != 0) hello.root().set("key", key_);
-    }
+    if (port_ != 0) hello.root().set("key", key());
     lastReceived_ = GetTickCount64();
     return send(hello.dump(), true);
 }
 
-void* Tunnel::socket() {
+std::string Tunnel::key() {
     std::lock_guard lock(mutex_);
-    return socket_;
+    return key_;
 }
 
 void Tunnel::closeSocket() {
-    void *socket, *request, *connection, *session;
-    {
-        std::lock_guard lock(mutex_);
-        socket = std::exchange(socket_, nullptr);
-        request = std::exchange(request_, nullptr);
-        connection = std::exchange(connection_, nullptr);
-        session = std::exchange(session_, nullptr);
-    }
     lastReceived_ = 0;
-    // Closing the handle is WinHTTP's way to cancel a blocking call on another thread.
-    if (socket) WinHttpCloseHandle(socket);
-    if (request) WinHttpCloseHandle(request);
-    if (connection) WinHttpCloseHandle(connection);
-    if (session) WinHttpCloseHandle(session);
+    socket_.close();
 }
 
 bool Tunnel::receive() {
-    std::vector<char> buffer(kHeader + kMaxData);
     std::string message;
     for (;;) {
-        void* handle = socket();
-        if (!handle) return false;
-        DWORD read = 0;
-        WINHTTP_WEB_SOCKET_BUFFER_TYPE type{};
-        if (WinHttpWebSocketReceive(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &read, &type) != NO_ERROR ||
-            type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
-            return false;
-        }
+        const auto kind = socket_.receive(message);
+        if (kind == RelaySocket::Message::None) return false;
         lastReceived_ = GetTickCount64();
-        if (message.size() + read > kHeader + kMaxData) return false;
-        message.append(buffer.data(), read);
-        if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+        if (kind == RelaySocket::Message::Text) {
             bool ended = false;
             if (!onText(message, ended)) return ended;
-            message.clear();
-        } else if (type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE) {
-            if (!onFrame(message)) return false;
-            message.clear();
+        } else if (!onFrame(message)) {
+            return false;
         }
     }
 }
@@ -422,12 +359,7 @@ bool Tunnel::sendFrame(uint8_t kind, uint32_t id, const char* data, size_t size)
 }
 
 bool Tunnel::send(const std::string& data, bool text) {
-    std::lock_guard sendLock(sendMutex_);
-    void* handle = socket();
-    return handle && WinHttpWebSocketSend(handle,
-                                          text ? WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE
-                                               : WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE,
-                                          const_cast<char*>(data.data()), static_cast<DWORD>(data.size())) == NO_ERROR;
+    return socket_.send(data.data(), data.size(), text);
 }
 
 } // namespace tv::assist

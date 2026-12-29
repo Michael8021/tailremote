@@ -501,7 +501,7 @@ export function initOverlay({
         }
         if (!getPrefs()?.hud) return;
         const relayLabel =
-          hudPath.startsWith('relay:') || hudPath === 'peer-relay'
+          hudPath.startsWith('relay:') || hudPath.startsWith('peer-relay')
             ? formatNetworkPath(hudPath)
             : null;
         const name = codec?.mimeType?.split('/')[1]?.toUpperCase();

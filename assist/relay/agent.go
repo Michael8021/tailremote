@@ -42,6 +42,8 @@ type message struct {
 	Code      string `json:"code,omitempty"`
 	ExpiresIn int    `json:"expiresIn,omitempty"`
 	Token     string `json:"token,omitempty"`
+	Address   string `json:"address,omitempty"`
+	Port      int    `json:"port,omitempty"`
 }
 
 // agent is one computer asking for help. All fields below mu are guarded by hub.mu.
@@ -62,6 +64,7 @@ type agent struct {
 	lostSince time.Time
 	pages     map[string]bool // Open desktop pages.
 	transport *http.Transport
+	detours   int // Open media links, for a host without UDP.
 }
 
 // link is one WebSocket connection of an agent; resuming replaces it.
@@ -79,11 +82,15 @@ func (l *link) write(kind websocket.MessageType, b []byte) error {
 	return l.ws.Write(ctx, kind, b)
 }
 
-func (l *link) sendJSON(m message) {
+func (l *link) writeJSON(m message) error {
 	b, _ := json.Marshal(m)
+	return l.write(websocket.MessageText, b)
+}
+
+func (l *link) sendJSON(m message) {
 	// Off the caller's goroutine: a stalled host must not hold up the hub.
 	go func() {
-		if l.write(websocket.MessageText, b) != nil {
+		if l.writeJSON(m) != nil {
 			l.ws.CloseNow()
 		}
 	}()
@@ -95,6 +102,8 @@ type hub struct {
 	codes  map[string]*agent
 	now    func() time.Time
 	onEnd  func(turnUser string) // Cuts media still being relayed. Must not need hub.mu.
+	// Opens a public UDP port that onEnd closes.
+	openDetour func(turnUser string) (net.PacketConn, *net.UDPAddr, error)
 }
 
 func newHub() *hub {
@@ -314,7 +323,14 @@ func (s *server) serveAgent(w http.ResponseWriter, r *http.Request) {
 	kind, b, err := ws.Read(ctx)
 	cancel()
 	var hello message
-	if err != nil || kind != websocket.MessageText || json.Unmarshal(b, &hello) != nil || hello.Type != "hello" {
+	if err != nil || kind != websocket.MessageText || json.Unmarshal(b, &hello) != nil {
+		return
+	}
+	if hello.Type == "media" {
+		s.serveDetour(ws, hello.Key)
+		return
+	}
+	if hello.Type != "hello" {
 		return
 	}
 	l := &link{ws: ws}

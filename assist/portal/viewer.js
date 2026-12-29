@@ -8,6 +8,7 @@
   let latest = null;
   let session = null;
   let switching = null;
+  let asked = {};
 
   // One transport for everything. Otherwise each track gathers its own addresses, only the
   // first track's are used, and the host may be given ones that nobody listens on.
@@ -57,12 +58,35 @@
     return pair && [pair.localCandidateId, pair.remoteCandidateId].some((id) => report.get(id)?.candidateType === 'relay');
   }
 
+  const zh = navigator.language.startsWith('zh');
+  const reasons = {
+    udp: zh ? '你的网络不支持 UDP' : 'UDP blocked on your network',
+    hostUdp: zh ? '对方网络不支持 UDP' : 'UDP blocked on their network',
+    strict: zh ? '你的网络或代理限制直连' : 'your network or proxy allows no direct path',
+    hostStrict: zh ? '对方网络限制直连' : 'their network allows no direct path',
+    none: zh ? '双方网络未能打通' : 'no direct path found',
+  };
+  // Both sides ask two ports of the server for their public address. No answer: UDP is blocked.
+  // Two different ports: the network gives every destination another one, so what a side tells
+  // the other about itself is wrong.
+  function publicPorts(description) {
+    const ports = [...(description?.sdp ?? '').matchAll(/^a=candidate:(?:\S+ ){4}(\S+) (\d+) typ srflx/gm)].map((m) => m[1] + ' ' + m[2]);
+    return new Set(ports).size;
+  }
+  function whyRelayed(pc) {
+    if (relayOnly || pc !== asked.pc || Date.now() - asked.at < 12000) return ''; // Still trying.
+    const mine = publicPorts(pc.currentLocalDescription);
+    const theirs = publicPorts(pc.currentRemoteDescription);
+    return ' · ' + reasons[mine === 0 ? 'udp' : theirs === 0 ? 'hostUdp' : mine > 1 ? 'strict' : theirs > 1 ? 'hostStrict' : 'none'];
+  }
+
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const response = await nativeFetch(input, init);
     if (!response.ok || !latest) return response;
     if (input === '/api/offer') {
       const pc = latest;
+      asked = { pc, at: Date.now() };
       const { sessionID, iceRestart } = await response.clone().json();
       session = iceRestart ? { pc, id: sessionID } : null;
       return response;
@@ -71,7 +95,7 @@
     // where the web client already shows it.
     if (!/^\/api\/sessions\/[^/]+\/stats$/.test(input)) return response;
     const [record, relayed] = await Promise.all([response.json(), isRelayed(latest)]);
-    if (relayed !== undefined) record.networkPath = relayed ? 'peer-relay' : 'direct';
+    if (relayed !== undefined) record.networkPath = relayed ? 'peer-relay' + whyRelayed(latest) : 'direct';
     return Response.json(record);
   };
 

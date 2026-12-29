@@ -542,7 +542,7 @@ struct tailrtc_s {
     struct sockaddr_storage remote_candidates[TAILRTC_MAX_CANDIDATES];
     socklen_t remote_candidate_lens[TAILRTC_MAX_CANDIDATES];
     size_t remote_candidate_count;
-    int nat_punch;            /* Set once a public address was gathered (ice_srflx.c). */
+    _Atomic int nat_punch;    /* Set once a public address was gathered (ice_srflx.c). */
     uint64_t punch_start_ms;
     struct sockaddr_storage remote_addr;
     socklen_t remote_addr_len;
@@ -565,6 +565,18 @@ struct tailrtc_s {
         socklen_t candidate_lens[TAILRTC_MAX_CANDIDATES];
         size_t candidate_count;
     } ice_restart;
+
+    /* A question to the STUN server (ice_srflx.c), under restart_lock. */
+    _Atomic int srflx_active;
+    struct {
+        struct in_addr server;
+        uint16_t stun_port[2];
+        uint8_t tx_id[2][12];
+        uint64_t next_send_ms;
+        uint64_t answered_ms;
+        char ip[16];
+        uint16_t port[2];     /* Public ports, 0 until answered. */
+    } srflx;
 
     tailrtc_dtls_t *dtls;
     tailrtc_sctp_t *sctp;
@@ -703,6 +715,8 @@ uint64_t tailrtc_now_unix_us(void);
 
 /* ice_srflx.c: opens the path to the peer behind another NAT; returns 1 while more is due. */
 int tailrtc_punch_active(tailrtc_t *rtc, uint64_t now_ms);
+void tailrtc_srflx_tick(tailrtc_t *rtc, uint64_t now_ms);
+int tailrtc_srflx_input(tailrtc_t *rtc, const uint8_t *pkt, size_t n); /* 1: the packet was the answer. */
 void tailrtc_punch_ttl(tailrtc_t *rtc, uint64_t now_ms, int begin);
 
 #endif /* TAILRTC_INTERNAL_H */

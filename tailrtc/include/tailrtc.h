@@ -174,12 +174,19 @@ int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *fra
  */
 void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out);
 
+typedef struct tailrtc_public_addr {
+    char ip[16];
+    uint16_t port;
+    uint16_t alt_port; /* Differs from port behind a NAT that changes ports per destination. */
+} tailrtc_public_addr_t;
+
 /*
- * Asks a STUN server for this session's public IPv4 address and port. Blocks up to
- * timeout_ms and must run before tailrtc_handle_offer(). Returns 0 on success.
+ * Asks a STUN server for this session's public IPv4 address, on two of its ports unless
+ * stun_alt_port is 0. Blocks up to timeout_ms; works before tailrtc_handle_offer() and during
+ * the session, one call at a time. Returns 0 on success.
  */
-int tailrtc_gather_srflx(tailrtc_t *rtc, const char *stun_ip4, uint16_t stun_port, int timeout_ms,
-                         char *ip_out, size_t ip_cap, uint16_t *port_out);
+int tailrtc_gather_srflx(tailrtc_t *rtc, const char *stun_ip4, uint16_t stun_port, uint16_t stun_alt_port,
+                         int timeout_ms, tailrtc_public_addr_t *out);
 
 /*
  * Returns the bound local UDP port (host byte order), or 0 if invalid.

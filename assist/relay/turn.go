@@ -18,6 +18,7 @@ type turnConfig struct {
 	listenIP     string
 	publicIP     string
 	port         int
+	altPort      int // A second UDP port, by which both sides can tell whether their NAT changes ports. 0: none.
 	minPort      uint16
 	maxPort      uint16
 	allowPrivate bool // Local tests only.
@@ -74,15 +75,49 @@ func startTURN(c turnConfig, h *hub) (*turn.Server, error) {
 	}
 	tcp = &cappedListener{Listener: tcp, perIP: map[string]int{}}
 	open := &relays{conns: map[int]*relayConn{}}
-	h.mu.Lock()
-	h.onEnd = open.end
-	h.mu.Unlock()
-	relay := func() turn.RelayAddressGenerator {
+	hosts := &detours{ports: map[int]bool{}}
+	limit := hosts
+	if c.allowPrivate {
+		limit = nil
+	}
+	relay := func(toHosts *detours) trackedGenerator {
 		return trackedGenerator{&turn.RelayAddressGeneratorPortRange{
 			RelayAddress: public, Address: c.listenIP, MinPort: c.minPort, MaxPort: c.maxPort,
-		}, open}
+		}, open, toHosts, public}
 	}
-	permit := func(_ net.Addr, peer net.IP) bool { return peerAllowed(peer, c.publicIP, c.allowPrivate) }
+	hostPorts := relay(nil)
+	if err := hostPorts.Validate(); err != nil {
+		udp.Close()
+		tcp.Close()
+		return nil, err
+	}
+	h.mu.Lock()
+	h.onEnd = open.end
+	h.openDetour = func(user string) (net.PacketConn, *net.UDPAddr, error) {
+		conn, addr, err := hostPorts.AllocatePacketConn("udp4", 0)
+		if err != nil {
+			return nil, nil, err
+		}
+		udp := addr.(*net.UDPAddr)
+		open.own(udp, user)
+		hosts.set(udp.Port, true)
+		return &detourConn{PacketConn: conn, close: func() { hosts.set(udp.Port, false) }}, udp, nil
+	}
+	h.mu.Unlock()
+	// This server itself is let through here only because relayConn.WriteTo then checks the port.
+	permit := func(_ net.Addr, peer net.IP) bool {
+		return peer.Equal(public) || peerAllowed(peer, c.publicIP, c.allowPrivate)
+	}
+	packets := []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: relay(limit), PermissionHandler: permit}}
+	if c.altPort != 0 {
+		alt, err := net.ListenPacket("udp4", net.JoinHostPort(c.listenIP, strconv.Itoa(c.altPort)))
+		if err != nil {
+			udp.Close()
+			tcp.Close()
+			return nil, err
+		}
+		packets = append(packets, turn.PacketConnConfig{PacketConn: alt, RelayAddressGenerator: relay(limit), PermissionHandler: permit})
+	}
 	logs := logging.NewDefaultLoggerFactory()
 	logs.DefaultLogLevel = logging.LogLevelDisabled
 	return turn.NewServer(turn.ServerConfig{
@@ -104,8 +139,8 @@ func startTURN(c turnConfig, h *hub) (*turn.Server, error) {
 				}
 			},
 		},
-		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: udp, RelayAddressGenerator: relay(), PermissionHandler: permit}},
-		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: relay(), PermissionHandler: permit}},
+		PacketConnConfigs: packets,
+		ListenerConfigs:   []turn.ListenerConfig{{Listener: tcp, RelayAddressGenerator: relay(limit), PermissionHandler: permit}},
 	})
 }
 
@@ -186,6 +221,18 @@ type relayConn struct {
 	r    *relays
 	port int
 	user string // Guarded by r.mu.
+	// Set for TURN: the only ports of this server it may send to.
+	hosts  *detours
+	public net.IP
+}
+
+func (c *relayConn) WriteTo(b []byte, to net.Addr) (int, error) {
+	if c.hosts != nil {
+		if a, ok := to.(*net.UDPAddr); ok && a.IP.Equal(c.public) && !c.hosts.open(a.Port) {
+			return len(b), nil // Dropped, as a firewall would.
+		}
+	}
+	return c.PacketConn.WriteTo(b, to)
 }
 
 func (c *relayConn) Close() error {
@@ -220,9 +267,23 @@ func (r *relays) end(user string) {
 	}
 }
 
+// detourConn takes its port off the list when it goes.
+type detourConn struct {
+	net.PacketConn
+	once  sync.Once
+	close func()
+}
+
+func (c *detourConn) Close() error {
+	c.once.Do(c.close)
+	return c.PacketConn.Close()
+}
+
 type trackedGenerator struct {
 	turn.RelayAddressGenerator
-	r *relays
+	r      *relays
+	hosts  *detours
+	public net.IP
 }
 
 func (g trackedGenerator) AllocatePacketConn(network string, port int) (net.PacketConn, net.Addr, error) {
@@ -230,7 +291,7 @@ func (g trackedGenerator) AllocatePacketConn(network string, port int) (net.Pack
 	if err != nil {
 		return nil, nil, err
 	}
-	c := &relayConn{PacketConn: conn, r: g.r, port: addr.(*net.UDPAddr).Port}
+	c := &relayConn{PacketConn: conn, r: g.r, port: addr.(*net.UDPAddr).Port, hosts: g.hosts, public: g.public}
 	g.r.mu.Lock()
 	g.r.conns[c.port] = c
 	g.r.mu.Unlock()

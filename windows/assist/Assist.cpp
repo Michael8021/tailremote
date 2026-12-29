@@ -1,3 +1,4 @@
+#include "AssistDetour.h"
 #include "AssistTunnel.h"
 #include "Assist.h"
 #include "Host.h"
@@ -17,6 +18,7 @@
 namespace tv::assist {
 namespace {
 constexpr uint16_t kStunPort = 3478;
+constexpr uint16_t kStunAltPort = 30140;
 constexpr uint64_t kIdleMs = 60 * 1000; // Long enough for an open page to reconnect after a network drop.
 constexpr uint64_t kPanelGoneMs = 10 * 1000;
 
@@ -65,14 +67,20 @@ constexpr const char* kStateNames[] = {"idle", "connecting", "code", "starting",
 // regular host's address, token or sessions.
 class HostRun {
 public:
-    HostRun(std::wstring server, std::function<void(int)> ready, std::function<void(bool)> sessions)
+    HostRun(Endpoint server, std::string key, std::function<void(int)> ready, std::function<void(bool)> sessions)
         : token_(settings::generateLocalKey()) {
-        thread_ = std::thread([this, server = std::move(server), ready = std::move(ready), sessions = std::move(sessions)] {
+        thread_ = std::thread([this, server = std::move(server), key = std::move(key), ready = std::move(ready), sessions = std::move(sessions)] {
             RoInitialize(RO_INIT_MULTITHREADED);
             AssistOptions assist;
             assist.token = token_;
-            assist.stunIp = resolveIPv4(server);
+            assist.stunIp = resolveIPv4(server.host);
             assist.stunPort = kStunPort;
+            assist.stunAltPort = kStunAltPort;
+            assist.detour = [&](uint16_t enginePort, std::string& candidate) -> std::shared_ptr<void> {
+                auto detour = Detour::open(server, key, enginePort);
+                if (detour) candidate = detour->candidate();
+                return detour;
+            };
             assist.listening = ready;
             assist.sessionsChanged = sessions;
             HostTestOptions options;
@@ -206,7 +214,7 @@ struct Controller::Impl {
         queueLocked([this, id = ++hostRun] {
             host.reset();
             host = std::make_unique<HostRun>(
-                endpoint()->host,
+                *endpoint(), tunnel ? tunnel->key() : std::string(),
                 [this, id](int port) {
                     std::lock_guard lock(mutex);
                     if (id == hostRun) onHostLocked(port);

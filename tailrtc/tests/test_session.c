@@ -523,6 +523,62 @@ static void run_nat_punch_scenario(void)
     tailrtc_destroy(rtc);
 }
 
+#if !defined(_WIN32)
+/* Answers like a STUN server behind a NAT that maps each of its ports differently. */
+static _Atomic int stun_stop;
+static void *fake_stun(void *arg)
+{
+    tailrtc_sock_t *socks = arg;
+    while (!atomic_load(&stun_stop)) {
+        for (int i = 0; i < 2; i++) {
+            uint8_t b[64];
+            struct sockaddr_storage from;
+            socklen_t len = sizeof(from);
+            if (!test_poll_read(socks[i], 5)) continue;
+            ssize_t n = tailrtc_recvfrom(socks[i], b, sizeof(b), 0, (struct sockaddr *)&from, &len);
+            if (n != 20 || b[0] != 0 || b[1] != 1) continue;
+            b[0] = 1;
+            b[3] = 12;
+            tailrtc_wr_be16(b + 20, 0x0020u);
+            tailrtc_wr_be16(b + 22, 8);
+            tailrtc_wr_be16(b + 24, 1);
+            tailrtc_wr_be16(b + 26, (uint16_t)((5000 + i) ^ 0x2112));
+            tailrtc_wr_be32(b + 28, 0xCB007107u ^ 0x2112A442u);
+            (void)tailrtc_sendto(socks[i], b, 32, 0, (struct sockaddr *)&from, len);
+        }
+    }
+    return NULL;
+}
+
+/* The public address can be asked for before the session and again while its thread runs. */
+static void run_public_address_scenario(void)
+{
+    tailrtc_t *rtc = tailrtc_create(&(tailrtc_config_t){0});
+    CHECK(rtc != NULL);
+    uint16_t ports[2];
+    tailrtc_sock_t socks[2] = { make_loopback_udp_sock(&ports[0]), make_loopback_udp_sock(&ports[1]) };
+    tailrtc_public_addr_t got;
+    CHECK(tailrtc_gather_srflx(rtc, "127.0.0.1", ports[0], ports[1], 100, &got) != 0);
+    CHECK(!rtc->nat_punch);
+
+    pthread_t server;
+    CHECK(pthread_create(&server, NULL, fake_stun, socks) == 0);
+    for (int running = 0; running < 2; running++) {
+        if (running) CHECK(tailrtc_transport_start_io(rtc) == 0);
+        CHECK(tailrtc_gather_srflx(rtc, "127.0.0.1", ports[0], ports[1], 1000, &got) == 0);
+        CHECK(strcmp(got.ip, "203.0.113.7") == 0 && got.port == 5000 && got.alt_port == 5001);
+        CHECK(tailrtc_gather_srflx(rtc, "127.0.0.1", ports[0], 0, 1000, &got) == 0);
+        CHECK(got.port == 5000 && got.alt_port == 5000);
+    }
+    CHECK(rtc->nat_punch);
+    atomic_store(&stun_stop, 1);
+    pthread_join(server, NULL);
+    tailrtc_destroy(rtc);
+    tailrtc_sock_close(socks[0]);
+    tailrtc_sock_close(socks[1]);
+}
+#endif
+
 int main(void)
 {
 #if defined(_WIN32)
@@ -557,6 +613,11 @@ int main(void)
 
     /* Scenario 9: Hole punching across NATs */
     run_nat_punch_scenario();
+
+#if !defined(_WIN32)
+    /* Scenario 10: Public address before and during a session */
+    run_public_address_scenario();
+#endif
 
     printf("test_session: PASS\n");
     return 0;

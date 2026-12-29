@@ -20,6 +20,29 @@ jobs:
       - run: go vet ./... && go test -race -timeout 120s ./... && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
         working-directory: assist
 
+  # Direct connections, and what replaces them, between simulated home, strict and UDP-less networks.
+  nat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build
+        run: |
+          mkdir out
+          (cd assist && go build -o ../out/relay ./relay && go build -o ../out/devhost ./devhost)
+          cmake -S tailrtc -B out/rtc -DTAILRTC_CRYPTO_BACKEND=openssl -DCMAKE_BUILD_TYPE=Release
+          cmake --build out/rtc -j4
+          ctest --test-dir out/rtc --output-on-failure -j4
+          cc -O2 -Itailrtc/include assist/devhost/engine/enginehost.c out/rtc/libtailrtc.a -lssl -lcrypto -lpthread -lm -o out/enginehost
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=60 -t 5 -c:v libx264 -preset veryfast -bf 0 -g 300 \
+            -x264-params aud=1:repeat-headers=1 -b:v 3M -f h264 out/v.h264
+          cd assist/e2e && npm install --no-audit --no-fund && npx playwright install --with-deps chromium-headless-shell
+      - name: Across networks
+        run: |
+          chromium=$(find ~/.cache/ms-playwright -name 'chrome-headless-shell' -type f | head -1)
+          sudo env "PATH=$PATH" assist/e2e/nat.sh out/relay out/devhost out/enginehost out/v.h264 "$chromium"
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -90,7 +113,7 @@ jobs:
           # Alone in a folder and renamed by the browser, as people will run it.
           $single = New-Item -ItemType Directory "$env:RUNNER_TEMP/Downloads"
           Copy-Item dist/TailRemote.exe "$single/TailRemote (1).exe"
-          foreach ($mode in @(@(), @('--relay-only'), @('--find-direct'))) {
+          foreach ($mode in @(@(), @('--relay-only'), @('--find-direct'), @('--no-udp'))) {
             node assist/e2e/assist.mjs --relay dist/relay.exe --host "$single/TailRemote (1).exe" --channel msedge --shots shots @mode
             if ($LASTEXITCODE -ne 0) { throw 'assist end-to-end test failed' }
           }

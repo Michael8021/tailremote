@@ -59,12 +59,15 @@
 - `viewer.js` 必须用 `bundlePolicy: 'max-bundle'`。否则浏览器给每条轨道各收集一组地址，实际只用第一组，而 offer 一凑齐就发，可能只带上没人用的端口，要等 15 秒重连才通。
 - 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
 - 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
+- 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后是否删掉还没确认。这是原版代码，fork 没改过。
+- 单 exe 没有卸载程序，用户同意后加的防火墙规则 `TailRemote Assist (Private LAN UDP)` 在删掉 exe 后仍会留着。它只对那个路径的 exe、专用网络和本地子网生效，风险很小。退出时自动删要每次多弹一次管理员确认，所以没做。
+- 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
 
 ## 测试
 
 ```sh
 (cd assist && go test -race ./...)
-node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only | --find-direct]
+node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only | --find-direct | --no-udp]
 ```
 
 `.github/workflows/assist.yml` 编译 Windows 版，并用真实程序跑同一套端到端测试（`panel.ps1` 通过 UI Automation 点主界面），并上传界面截图。
