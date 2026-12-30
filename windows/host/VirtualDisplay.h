@@ -58,6 +58,20 @@ bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error);
 // Removes active virtual display (sets count=0 and reloads driver).
 bool removeVirtualDisplay(std::string& error);
 
+// With no screen at all, Windows shows its desktop at 640x480. Returns true if a virtual display would help:
+// screens of other virtual display drivers count as screens, so that there is never one too many.
+bool needsDisplay();
+
+// Makes the virtual display the main one when there is no other screen, so that windows open on it.
+void leadDesktop();
+
+// Whether the virtual display was added because there was no screen, rather than by somebody.
+bool isAutomatic();
+void setAutomatic(bool automatic);
+
+// Returns true if it was, and there is another screen by now.
+bool isSpare();
+
 // Uninstalling: takes the driver out of Windows again, if it was this app that put it there.
 void removeOwnDriver();
 

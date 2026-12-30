@@ -1,5 +1,6 @@
 #include "VirtualDisplayInternal.h"
 #include "VirtualDisplay.h"
+#include "media/DesktopSync.h"
 #include "media/VirtualDisplayPolicy.h"
 #include "ProtectedFs.h"
 #include "WinFs.h"
@@ -14,6 +15,7 @@
 #include <cctype>
 #include <cwchar>
 #include <memory>
+#include <thread>
 
 namespace tv::vdd {
 using detail::runHiddenProcess;
@@ -23,11 +25,29 @@ constexpr wchar_t kConfigDir[] = L"C:\\VirtualDisplayDriver";
 constexpr wchar_t kConfigFile[] = L"C:\\VirtualDisplayDriver\\vdd_settings.xml";
 constexpr wchar_t kOwnKey[] = L"SOFTWARE\\TailRemote";
 constexpr wchar_t kOwnDriver[] = L"InstalledVirtualDisplay";
+constexpr wchar_t kAutomatic[] = L"AutomaticVirtualDisplay";
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\MTTVirtualDisplayPipe";
 
 std::wstring toLowerWide(std::wstring s) {
     for (auto& c : s) c = towlower(c);
     return s;
+}
+
+// Windows only lets the desktop that has the input change screens, which is another one while the PC is locked.
+template<class F> auto onInputDesktop(F&& work) {
+    decltype(work()) result{};
+    HDESK desktop = nullptr;
+    std::thread([&] {
+        syncThreadInputDesktopDetailed(&desktop);
+        result = work();
+    }).join();
+    if (desktop) CloseDesktop(desktop);
+    return result;
+}
+
+bool ownFlag(const wchar_t* name) {
+    DWORD value = 0, size = sizeof(value);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, kOwnKey, name, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value;
 }
 
 std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
@@ -46,6 +66,23 @@ std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
 }
 
 bool applyModeToDevice(const std::wstring& deviceName, int targetW, int targetH, DWORD preferredHz = 0);
+
+// A screen of the PC itself or of another driver. What Windows makes up when there is none has no monitor or is 640x480.
+bool hasOtherScreen() {
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || isVirtualOutput(dd.DeviceName)) continue;
+        DISPLAY_DEVICEW monitor{};
+        monitor.cb = sizeof(monitor);
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (EnumDisplayDevicesW(dd.DeviceName, 0, &monitor, EDD_GET_DEVICE_INTERFACE_NAME) && monitor.DeviceID[0] &&
+            EnumDisplaySettingsExW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &mode, 0) &&
+            (mode.dmPelsWidth > 640 || mode.dmPelsHeight > 480)) return true;
+    }
+    return false;
+}
 
 DWORD currentDisplayFrequency(const std::wstring& deviceName) {
     if (deviceName.empty()) return 0;
@@ -525,7 +562,7 @@ bool writeSettingsXml(int monitorCount, int customWidth, int customHeight, std::
     return true;
 }
 
-bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error) {
+static bool createVirtualDisplay(int width, int height, bool hiDPI, std::string& error) {
     const DriverState driverState = queryDriverState();
     if (driverState == DriverState::NotInstalled) {
         error = "Virtual Display Driver is not installed.";
@@ -589,6 +626,57 @@ bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error) {
     return true;
 }
 
+bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error) {
+    return onInputDesktop([&] { return createVirtualDisplay(width, height, hiDPI, error); });
+}
+
+bool needsDisplay() {
+    return !hasOtherScreen() && findVirtualDisplayDeviceName().empty() && !GetSystemMetrics(SM_REMOTESESSION) &&
+           isProcessElevated() && queryDriverState() != DriverState::Disabled;
+}
+
+void leadDesktop() {
+    onInputDesktop([] {
+        const auto own = findVirtualDisplayDeviceName();
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (own.empty() || hasOtherScreen() || !EnumDisplaySettingsExW(own.c_str(), ENUM_CURRENT_SETTINGS, &mode, 0) ||
+            (!mode.dmPosition.x && !mode.dmPosition.y)) return false;
+        LONG right = static_cast<LONG>(mode.dmPelsWidth);
+        const auto place = [](const wchar_t* name, LONG x, DWORD flags) {
+            DEVMODEW moved{};
+            moved.dmSize = sizeof(moved);
+            moved.dmFields = DM_POSITION;
+            moved.dmPosition.x = x;
+            ChangeDisplaySettingsExW(name, &moved, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET | flags, nullptr);
+        };
+        place(own.c_str(), 0, CDS_SET_PRIMARY);
+        DISPLAY_DEVICEW dd{};
+        dd.cb = sizeof(dd);
+        for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+            DEVMODEW other{};
+            other.dmSize = sizeof(other);
+            if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || own == dd.DeviceName ||
+                !EnumDisplaySettingsExW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &other, 0)) continue;
+            place(dd.DeviceName, right, 0);
+            right += static_cast<LONG>(other.dmPelsWidth);
+        }
+        return ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr) == DISP_CHANGE_SUCCESSFUL;
+    });
+}
+
+bool isAutomatic() { return ownFlag(kAutomatic); }
+
+void setAutomatic(bool automatic) {
+    const DWORD value = 1;
+    if (automatic) RegSetKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kAutomatic, REG_DWORD, &value, sizeof(value));
+    else RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kAutomatic);
+}
+
+bool isSpare() {
+    return isAutomatic() && !findVirtualDisplayDeviceName().empty() && hasOtherScreen();
+}
+
 bool detachViaDisplayConfig(const std::vector<std::wstring>& virtualDevices) {
     UINT32 pathCount = 0, modeCount = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS || pathCount == 0)
@@ -622,7 +710,7 @@ bool detachViaDisplayConfig(const std::vector<std::wstring>& virtualDevices) {
                             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) == ERROR_SUCCESS;
 }
 
-bool removeVirtualDisplay(std::string& error) {
+static bool detachVirtualDisplay(std::string& error) {
     if (!isDriverInstalled()) return true;
 
     std::vector<std::wstring> virtualDevices;
@@ -668,10 +756,14 @@ bool removeVirtualDisplay(std::string& error) {
     return false;
 }
 
+bool removeVirtualDisplay(std::string& error) {
+    return onInputDesktop([&] { return detachVirtualDisplay(error); });
+}
+
 void removeOwnDriver() {
-    DWORD own = 0, size = sizeof(own);
-    if (!isProcessElevated() || RegGetValueW(HKEY_LOCAL_MACHINE, kOwnKey, kOwnDriver, RRF_RT_REG_DWORD, nullptr,
-                                             &own, &size) != ERROR_SUCCESS || !own) return;
+    if (!isProcessElevated()) return;
+    setAutomatic(false);
+    if (!ownFlag(kOwnDriver)) return;
     std::vector<std::wstring> packages;
     HDEVINFO devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, nullptr, nullptr, 0);
     if (devices == INVALID_HANDLE_VALUE) return;
@@ -707,7 +799,7 @@ bool isProcessElevated() {
 }
 
 namespace detail {
-int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* detailOut) {
+static int installVdd(const std::vector<std::wstring>& args, std::string* detailOut) {
     // args: ["--install-vdd", zipPath, initialCount, width, height]
     if (args.size() < 2 || !isProcessElevated()) return 2;
     const std::wstring inputZip = args[1];
@@ -815,6 +907,9 @@ int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* de
         }
     }
     return 0;
+}
+int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* detailOut) {
+    return onInputDesktop([&] { return installVdd(args, detailOut); });
 }
 } // namespace detail
 

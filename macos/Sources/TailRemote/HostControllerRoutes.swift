@@ -60,6 +60,7 @@ extension HostController {
     @inline(never)
     func buildStatusPayload(_ req: HostRequest, sessions: [[String: Any]], system: PlatformStatusCache.Snapshot) -> [String: Any] {
         let localLANs = WakeOnLAN.activeLANInterfaces()
+        let screens = displays.list()
         var status: [String: Any] = [
             "name": deviceName,
             "platform": "macos",
@@ -71,7 +72,8 @@ extension HostController {
             "stylus": true,
             "launchAtLogin": system.launchAtLogin,
             "connections": media.sessionCount, "sessions": sessions,
-            "displays": displays.list(),
+            "displays": screens,
+            "headless": !assisting && system.screenRecording && screens.isEmpty,
             "codecs": media.supportedCodecs, "localSettings": req.local,
             // An update would end the session, and is not the helper's to decide.
             "update": assisting ? ["state": "idle"] as [String: Any] : AppUpdater.shared.remoteStatusPayload(),
@@ -402,8 +404,10 @@ extension HostController {
             throw PlatformError("Invalid refreshRate.", status: 400)
         }
         _ = try PlatformDisplays.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
+        let temporary = JSONObject.bool(v, "auto") == true
+        if temporary, let screen = displays.list().first { return screen }
         try await runDisplayMutation {
-            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI, refreshRate: refreshRate)
+            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI, refreshRate: refreshRate, temporary: temporary)
         }
         displayError = nil
         guard let id = displays.resolve("virtual"), let row = displays.row(id) else {

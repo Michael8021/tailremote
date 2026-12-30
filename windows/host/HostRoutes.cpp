@@ -315,6 +315,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("remoteUnlock", hasService)
                .set("displayModes", physicalModes)
                .set("virtualDisplays", physicalModes)
+               .set("headless", !test && !state.assist && GetTickCount64() >= state.addDisplayAfter && vdd::needsDisplay())
                .set("virtualDisplayDriverInstalled", vddState != vdd::DriverState::NotInstalled)
                .set("virtualDisplayDriverDisabled", vddState == vdd::DriverState::Disabled);
         auto sessArr = payload.addArr("sessions");
@@ -639,7 +640,29 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!dim("width", 1920, reqW) || !dim("height", 1080, reqH))
             return replyError(res, "Invalid display dimensions", 400);
         bool hiDPI = body.boolean("hiDPI", false);
+        const bool automatic = body.boolean("auto", false);
         std::unique_lock modeLock(state.displayModeMutex);
+        if (automatic) {
+            // Screens come and go for a moment while they change.
+            for (int i = 0; i < 5 && vdd::needsDisplay(); ++i) Sleep(200);
+            if (test || state.assist || !vdd::needsDisplay()) {
+                auto list = available();
+                if (list.empty()) return replyError(res, "The virtual display is unavailable.", 500);
+                auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return item.primary; });
+                auto outDoc = MutJsonDoc::object();
+                modes::writeRow(outDoc.root(), d == list.end() ? list.front() : *d);
+                return reply(res, outDoc);
+            }
+            state.addDisplayAfter = GetTickCount64() + 10 * 60 * 1000;
+        }
+        if (vdd::isProcessElevated()) vdd::setAutomatic(automatic);
+        auto created = [&](const Display& d) {
+            if (automatic) state.addDisplayAfter = 0;
+            auto outDoc = MutJsonDoc::object();
+            modes::writeRow(outDoc.root(), d);
+            modeLock.unlock();
+            reply(res, outDoc);
+        };
         if (!vdd::isDriverInstalled()) {
             if (vdd::isProcessElevated()) {
                 int pxW = vdd::policy::virtualPixelSide(reqW, hiDPI, 640);
@@ -656,16 +679,12 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                     std::lock_guard lock(mutex);
                     state.lastVddInstallError.clear();
                 }
+                if (automatic) vdd::leadDesktop();
                 auto list = available();
                 auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); });
                 if (d != list.end() &&
                     (d->bounds.right - d->bounds.left) == pxW &&
-                    (d->bounds.bottom - d->bounds.top) == pxH) {
-                    auto outDoc = MutJsonDoc::object();
-                    modes::writeRow(outDoc.root(), *d);
-                    modeLock.unlock();
-                    return reply(res, outDoc);
-                }
+                    (d->bounds.bottom - d->bounds.top) == pxH) return created(*d);
             } else {
                 auto outDoc = MutJsonDoc::object();
                 outDoc.root().set("error", "Virtual Display Driver is not installed. Click Add Virtual Display in the TailRemote panel on Windows to install it in one click.")
@@ -677,13 +696,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!vdd::setVirtualDisplay(reqW, reqH, hiDPI, err)) {
             return replyError(res, err.empty() ? "Could not create virtual display." : err, 500);
         }
+        if (automatic) vdd::leadDesktop();
         auto list = available();
         auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); });
         if (d == list.end()) return replyError(res, "The virtual display is unavailable.", 500);
-        auto outDoc = MutJsonDoc::object();
-        modes::writeRow(outDoc.root(), *d);
-        modeLock.unlock();
-        reply(res, outDoc);
+        created(*d);
     });
     srv.Delete("/api/displays/{id}", [&](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Virtual displays unavailable", 404);

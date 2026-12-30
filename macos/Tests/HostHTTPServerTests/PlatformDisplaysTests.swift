@@ -31,4 +31,25 @@ final class PlatformDisplaysTests: XCTestCase {
         XCTAssertEqual(displays.stableID(unmappedID), unmappedStable)
         XCTAssertNil(displays.resolve(unmappedStable))
     }
+
+    @MainActor
+    func testScreenAddedForMissingOneIsNotRemembered() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let displays = PlatformDisplays(settingsURL: file)
+        var removed = 0
+        displays.applyVirtualHook = { _, _, _, rate in rate }
+        displays.removeVirtualHook = { removed += 1 }
+
+        try await displays.setVirtual(width: 1920, height: 1080, hiDPI: false, temporary: true)
+        XCTAssertNil(SettingsStore.readDictionary(from: file)["virtualDisplay"])
+        await displays.restoreMatchedModes()
+        XCTAssertEqual(removed, 1)
+
+        try await displays.setVirtual(width: 1920, height: 1080, hiDPI: false, temporary: true)
+        try await displays.setVirtual(width: 1920, height: 1080, hiDPI: false)
+        await displays.restoreMatchedModes()
+        XCTAssertEqual(removed, 1)
+        XCTAssertNotNil(SettingsStore.readDictionary(from: file)["virtualDisplay"])
+    }
 }

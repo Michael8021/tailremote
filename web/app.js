@@ -309,6 +309,23 @@ function startViewer() {
     $('addVirtualButton').hidden = status.virtualDisplays === false;
   }
 
+  // A PC without a screen gets a virtual one.
+  async function addScreen(generation) {
+    overlay.showConnection(t('conn.addingScreen'));
+    const size = phoneViewer
+      ? { width: 1920, height: 1080, hiDPI: false }
+      : viewerMatchTarget(host.platform, { virtual: true });
+    let created = null;
+    try {
+      created = await api('/api/displays', 'POST', { ...size, auto: true });
+    } catch (error) {
+      console.warn('No virtual display', error);
+    }
+    if (!isSelectionCurrent(generation)) return null;
+    host = await api('/api/status');
+    return created && host.displays.find((d) => d.id === created.id);
+  }
+
   async function load() {
     const generation = beginSelection();
     panels?.closePanel();
@@ -333,13 +350,15 @@ function startViewer() {
         $('reconnect').hidden = true;
         return;
       }
+      const added = host.headless ? await addScreen(generation) : null;
+      if (!isSelectionCurrent(generation)) return;
       const routeID =
         location.pathname.split('/')[1] === 'display'
           ? decodeURIComponent(location.pathname.split('/')[2] || '')
           : null;
       const id = routeID ?? readStorage('localStorage', 'tailremote.lastDisplay');
-      let next = host.displays.find((d) => d.id === id);
-      const fellBackFromRoute = Boolean(routeID && !next);
+      let next = added || host.displays.find((d) => d.id === id);
+      const fellBackFromRoute = Boolean(routeID && next?.id !== routeID);
       next ??= host.displays.find((d) => d.primary) || host.displays[0];
       if (!host.screenRecording && host.platform === 'macos')
         throw new Error(t('conn.needScreenPerm'));
@@ -469,6 +488,10 @@ function startViewer() {
         const status = await api('/api/status');
         if (getCurrent() !== activeSession || !isSelectionCurrent(gen)) return;
         host = status;
+        if (host.headless) {
+          await load();
+          return;
+        }
         const next = display ? status.displays.find((d) => d.id === display.id) : null;
         if (next) {
           await selectDisplay(next, false, beginSelection(), false);

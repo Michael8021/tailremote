@@ -67,6 +67,8 @@ final class PlatformDisplays {
     private let file: URL
     private var monitor: TVVirtualMonitor?
     private var configuringVirtual = false
+    /// Made up for a missing screen, so it goes when nobody is watching and is not remembered.
+    private var temporary = false
     private var settings = Settings()
     var virtualDisplayIDProvider: (() -> CGDirectDisplayID?)?
     var displayModeProvider: ((CGDirectDisplayID) -> PlatformDisplayMode?)?
@@ -164,11 +166,13 @@ final class PlatformDisplays {
         }
     }
 
-    func setVirtual(width: Int, height: Int, hiDPI: Bool, refreshRate: Double? = nil) async throws {
+    func setVirtual(width: Int, height: Int, hiDPI: Bool, refreshRate: Double? = nil, temporary: Bool = false) async throws {
         let normalized = try Self.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
         let targetRate = Self.resolvedVirtualRefreshRate(refreshRate)
         let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI, refreshRate: targetRate)
         let appliedRate = try await applyVirtual(spec)
+        self.temporary = temporary
+        if temporary { return }
         let effectiveSpec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI, refreshRate: appliedRate)
         var next = settings
         next.virtualDisplay = effectiveSpec
@@ -186,6 +190,7 @@ final class PlatformDisplays {
         try save(next)
         removeVirtualHook?()
         monitor = nil
+        temporary = false
     }
 
     @inline(never)
@@ -469,6 +474,10 @@ final class PlatformDisplays {
 
     func restoreMatchedModes() async {
         restorePhysicalModes()
+        if temporary {
+            try? removeVirtual()
+            return
+        }
         guard let id = activeVirtualDisplayID, settings.originalModes?["virtual"] != nil else { return }
         try? await restoreMode(id, onlyIfUnchanged: true)
     }

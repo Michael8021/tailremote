@@ -118,7 +118,7 @@ try {
         $software = 'Software\Microsoft\Windows\CurrentVersion'
         $names = {
             param($Kind, $Path, $Filter = '*')
-            Get-ChildItem -LiteralPath $Path -Filter $Filter -Force -ErrorAction Ignore | ForEach-Object { "$Kind $($_.Name)" }
+            Get-ChildItem -LiteralPath $Path -Force -ErrorAction Ignore | Where-Object Name -like $Filter | ForEach-Object { "$Kind $($_.Name)" }
         }
         @(
             Get-CimInstance Win32_Service | ForEach-Object { 'service ' + ($_.Name -replace '_[0-9a-f]{4,}$') }
@@ -262,7 +262,42 @@ try {
         [void](Wait-Window 'TailRemote.NativePanel' $installed)
         Press RemoteUnlock
         Wait-For 'remote unlock of the installed app' { (Get-Unlock).State -eq 'Running' }
-        Install-Driver $installed
+        # Without a screen, connecting adds a virtual one. It goes again when there is another screen.
+        function Invoke-Host([string]$Path, $Body) {
+            $key = @{ 'X-TailRemote-Local' = (Get-Content -Raw "$env:ProgramData\TailRemote\local.key").Trim() }
+            $more = if ($Body) { @{ Method = 'Post'; Body = $Body; ContentType = 'application/json' } } else { @{} }
+            Invoke-RestMethod "http://127.0.0.1:17581$Path" -Headers $key -TimeoutSec 180 @more
+        }
+        function Show-Screens([string]$When) {
+            $s = Invoke-Host '/api/status'
+            Write-Host "$When, headless $($s.headless): $($s.displays | ConvertTo-Json -Compress)"
+            $s
+        }
+        $s = Show-Screens 'With a screen'
+        if ($s.headless) { throw 'There is a screen' }
+        $new = '{"width":2560,"height":1440,"hiDPI":false,"auto":true}'
+        if ((Invoke-Host '/api/displays' $new).isVirtual -or (Get-PnpDevice -Class Display | Where-Object HardwareID -contains 'Root\MttVDD')) {
+            throw 'Added a screen next to another one'
+        }
+        $cards = @(Get-PnpDevice -Class Display -Status OK)
+        $cards | Disable-PnpDevice -Confirm:$false
+        try {
+            Start-Sleep 5
+            $s = Show-Screens 'Without a screen'
+            if (!$s.headless) { throw 'Not noticed that there is no screen' }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $d = Invoke-Host '/api/displays' $new
+            Write-Host "Added in $($timer.Elapsed.TotalSeconds) s: $($d | ConvertTo-Json -Compress)"
+            if (!$d.isVirtual -or !$d.primary -or $d.pixelWidth -ne 2560 -or $d.pixelHeight -ne 1440) { throw 'Not the screen asked for' }
+            Start-Sleep 12
+            $s = Show-Screens 'With the virtual screen'
+            if ($s.headless -or !($s.displays | Where-Object isVirtual)) { throw 'The only screen went away' }
+        } finally { $cards | Enable-PnpDevice -Confirm:$false }
+        Wait-For 'the virtual screen to give way' {
+            $all = (Invoke-Host '/api/status').displays
+            $all -and !($all | Where-Object isVirtual)
+        }
+        [void](Show-Screens 'With the screen back')
         [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemoteHost' $installed), 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
         Assert-NoTraces $before 'the installed app'
     } finally { Stop-Process $server }

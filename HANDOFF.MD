@@ -307,6 +307,14 @@
 - PowerShell 的 `Start-Process` 会在参数末尾多加一个空格，`--host ` 匹配不上，程序会按普通启动处理：电脑上装了原版就重新启动原版服务，然后自己退出（退出码 0）。脚本里用 `ProcessStartInfo` 且 `UseShellExecute=$false`。
 - `Start-Process -WindowStyle Hidden` 会把子进程的 WinForms 窗口一起藏起来，远程键鼠会落到后面的真实窗口。测输入前先确认测试窗口可见、已被点中。
 
+- **没有屏幕时自动建虚拟屏**（用户决定：按需，不随安装装驱动）。显示器一关，Windows 只剩 640×480 的假屏幕，由 CPU 画。
+  - `/api/status` 的 `headless` 由 `vdd::needsDisplay()` 算；网页看到它就 `POST /api/displays` 带 `auto:true`。失败后 10 分钟内不再试，照旧显示假屏幕。协助会话永远不建，不往对方电脑装驱动。
+  - 别家的虚拟屏（UU远程的 `GameViewer`）也算屏幕，有它就不建，也不改它的设置。判断看“有显示器标识、且大于 640×480”，不要按名字排除。
+  - 自动建的在 `HKLM\SOFTWARE\TailRemote\AutomaticVirtualDisplay` 记一笔。没人在看、又有了别的屏幕，10 秒内撤掉；仍然没有别的屏幕就留着，Windows 不许撤掉唯一的屏幕。用户自己点的不撤。
+  - 改屏幕要在当前输入桌面上做，锁屏时是另一个桌面，所以 `VirtualDisplay.cpp` 里都包在 `onInputDesktop` 中。
+  - Mac 不用装驱动，同一个 `auto` 只在内存里建，最后一个人断开就撤，不写进设置。
+  - CI 在 `firewall.ps1` 里停用显卡来模拟没有屏幕。
+
 ### 服务器和 DNS
 
 - 换 DNS 服务商后 `.top` 可能残留旧 DS 记录，公共 DNS 会返回 SERVFAIL。用 `dig DS 域名` 核对。

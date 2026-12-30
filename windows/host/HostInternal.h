@@ -45,6 +45,8 @@ struct HostState {
     std::string lastSessionErrorCode;
     uint64_t lastSessionErrorAtMs = 0;
     std::string lastVddInstallError;
+    bool assist = false;
+    std::atomic<ULONGLONG> addDisplayAfter{0}; // Adding one by itself failed: not again before this tick.
     AuthFailures authFailures;
     Rtc rtc;
     Transfer transfer;

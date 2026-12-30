@@ -87,6 +87,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     }
     HostState state(options ? options->transferDirectory : std::wstring{});
     state.test = test;
+    state.assist = assist != nullptr;
     state.physicalModes = !test || testOutput || assist;
     state.port = options ? options->port : (test ? 17582 : 17581);
     state.localHost = "127.0.0.1:" + std::to_string(state.port);
@@ -521,6 +522,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!test && !stop.stop_requested() && !quitting) refresh();
         unsigned ticks = 0;
         bool powerActive = false;
+        int spare = 0;
         while (!stop.stop_requested() && !quitting) {
             Sleep(200);
             bool hasSessions = false;
@@ -591,6 +593,14 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             }
             if (!test && ticks % 25 == 0) {
                 settings::refreshLocalKeyAcl({}, true);
+                // The virtual display that made up for a missing screen gives way to a real one, once nobody is watching.
+                if (hasSessions || !vdd::isSpare()) {
+                    spare = std::min(spare, 0);
+                } else if (++spare >= 2) {
+                    std::lock_guard modeLock(state.displayModeMutex);
+                    std::string error;
+                    spare = vdd::removeVirtualDisplay(error) ? 0 : -60;
+                }
             }
             if (!test && ticks == 75 && !rtc.hevcSupported()) {
                 HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
