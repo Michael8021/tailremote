@@ -444,6 +444,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "web client missing", http.StatusInternalServerError)
 		return
 	}
+	// The web client would fetch its translations from the official site, which the policy below blocks.
 	// json.Marshal escapes <, > and &, so the value cannot leave the script element.
 	settings, _ := json.Marshal(map[string]any{"iceServers": ice, "relayOnly": s.cfg.relayOnly, "page": pageID, "trace": traceID})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -451,7 +452,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self'; "+
 		"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; "+
 		"form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
-	fmt.Fprintf(w, "%s<script nonce=\"%s\">window.__trAssist=%s</script><script src=\"/assist/files.js\"></script><script src=\"/assist/viewer.js\"></script>%s", page[:head], nonce, settings, page[head:])
+	fmt.Fprintf(w, "%s<script nonce=\"%s\">window.__trAssist=%s;window.__TAILREMOTE_I18N_BASE__=\"/i18n\"</script><script src=\"/assist/files.js\"></script><script src=\"/assist/viewer.js\"></script>%s", page[:head], nonce, settings, page[head:])
 }
 
 func serveFile(w http.ResponseWriter, r *http.Request, name string) {

@@ -294,7 +294,7 @@ try {
     ...(opt.browser ? { executablePath: opt.browser } : { channel: opt.channel }),
     args: ['--autoplay-policy=no-user-gesture-required', '--unsafely-treat-insecure-origin-as-secure=' + origin],
   });
-  const context = await browser.newContext({ viewport: { width: 1000, height: 640 } });
+  const context = await browser.newContext({ viewport: { width: 1000, height: 640 }, ...(opt.zh ? { locale: 'zh-CN' } : {}) });
   page = await context.newPage();
   const problems = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
@@ -359,6 +359,7 @@ try {
   await page.waitForURL(origin + '/');
   await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth > 0, null, { timeout: 30000 });
   const firstFrameMs = Date.now() - asked;
+  if (opt.zh) await page.waitForSelector('#transferToastDismiss[aria-label="关闭"]', { state: 'attached', timeout: 5000 });
   if (mac) await shows(/^ASSIST assist active$/);
   shot('3-active');
   await page.mouse.move(400, 300);

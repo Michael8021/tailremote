@@ -92,6 +92,7 @@
 ### 安全
 
 - 对方电脑不可信。网页文件由 relay 提供，不能从对方电脑转发；`/api` 响应要去掉 Cookie 并加 `CSP: sandbox`，否则对方能在已登录的域名里执行脚本。
+- 原版网页的翻译包从官方 CDN 下载，会被桌面页的 CSP 拦下，界面就一直是英文，而且不报错。`serveWeb` 用 `__TAILREMOTE_I18N_BASE__` 改成从 relay 的 `/i18n` 取。改了 `web/i18n/*.json` 要同时换 `i18n.js` 的 `I18N_VERSION`（跑 `scripts/minify-web.py --check` 会报出该填的值），否则浏览器一直用缓存的旧翻译。
 - 桌面页有 CSP，内联脚本靠每次随机的 nonce 放行。上游网页若新增内联脚本或外部资源，要同步改 `serveWeb`，端到端测试会因页面报错而失败。
 - 对方从“下载”文件夹直接运行 exe，旁边可能有恶意 DLL。链接参数 `/DEPENDENTLOADFLAG:0x800` 让静态依赖只从系统目录加载，新写的 `LoadLibrary` 也要带 `LOAD_LIBRARY_SEARCH_SYSTEM32`。
 - TURN 的 TCP 端口限制总连接数和单 IP 连接数，并清掉空闲连接。否则陌生人开一堆空连接就能耗尽文件句柄，网页也会打不开。
@@ -138,6 +139,7 @@
   | 两个数都 > 0，但没切到直连 | 查程序的切换逻辑 |
   | 全是 0 | 控制端没收到有效的包，只看这一侧分不清丢在哪，要先问用户是否加被控端记录 |
 
+  - 判断对方换没换端口，只看 `local` 不是 `relay` 的候选对。对方发往中转的包也会带来一个 `prflx` 端口，那是它连中转用的。
   - 浏览器不给 `prflx` 的地址，只给端口，所以写成 `prflx :端口`；内网地址一律写成 `lan`。
   - 开关和记录在服务自己的 `/tmp/trace`（`PrivateTmp`），`deploy.sh` 用 `nsenter` 进去，并以服务用户的身份读写，免得里面放个链接就能让 root 写到别处。
   - 编号不能用现有的 token，它要写进网页。relay 只存认识的字段，新加字段要同时改 `viewer.js` 和 `trace.go`。
@@ -291,6 +293,7 @@
 - 测试里 `osascript` 复制文件，约三次有一次只清空、内容没写进去就退出了，剪贴板一直是空的，看起来像 App 漏发。所以测试写完要确认，不在就重写。
 - Mac 端到端测试要用 `TAILREMOTE_UI_TEST=1` 构建的 app，`assist.mjs` 通过标准输入按按钮。在有人用的 Mac 上加 `--gentle`：不点击、不动剪贴板。正式版构建去掉了反射信息，Swift 枚举不能直接打印成名字。
 - CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。
+- `deploy` 任务偶尔报“Nginx needs TCP 80 and 443”，占用者是 `outbound-proxy`：那是 GitHub 部分机器自带的代理，和代码无关，`gh run rerun <编号> --failed` 换台机器即可。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
 
