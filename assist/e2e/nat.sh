@@ -5,6 +5,7 @@
 # Each case has a viewer and a host behind a router of their own, and the relay between them.
 #   cone: an ordinary home router    strict: gives every destination another port    noudp: drops UDP
 #   proxied: cone toward the relay, strict toward everyone else
+#   open: cone that lets in everybody, not only those who were sent something
 #   counting: like strict, but the ports follow each other    upnp: cone that opens ports when asked
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -78,6 +79,7 @@ side() { # side <name> <kind> <public net prefix> <offset>
     # shellcheck disable=SC2086
     ip netns exec "$n-nat" tc qdisc add dev wan root netem $5
   fi
+  [ "$kind" != open ] || ip netns exec "$n-nat" iptables -t nat -A PREROUTING -i wan -p udp -j DNAT --to-destination 10.0.0.2
   [ "$kind" != noudp ] || ip netns exec "$n-nat" iptables -A FORWARD -p udp -j DROP
 }
 
@@ -96,8 +98,12 @@ run() { # run <number> <viewer kind> <host kind> <expected path>
   printf '#!/bin/sh\nexec ip netns exec %s "%s" "$@"\n' "$v" "$chromium" >"$work/$v"
   printf '#!/bin/sh\nexec ip netns exec %s env TR_GATEWAY=10.0.0.1 "%s" "$@"\n' "$h" "$devhost" >"$work/$h"
   chmod +x "$work/$v" "$work/$h"
+  local trace=
+  if [ -z "${LATENCY:-}" ]; then
+    case "$2 $3" in 'cone strict') trace=relay ;; 'cone cone') trace=direct ;; 'open strict') trace=port ;; esac
+  fi
   node "$here/assist.mjs" --relay "$relay" --host "$work/$h" --engine "$engine" --video "$video" --port $((18790 + i * 200)) \
-    --public "$public" --other "$other" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" ${6:+--max-latency "$6"} >"$work/$i.log" 2>&1 &&
+    --public "$public" --other "$other" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" ${trace:+--trace "$trace"} ${6:+--max-latency "$6"} >"$work/$i.log" 2>&1 &&
     touch "$work/$i.passed"
 }
 
@@ -126,6 +132,7 @@ else
   check strict cone 'peer-relay · your network or proxy allows no direct path'
   check proxied cone 'peer-relay · your network or proxy allows no direct path'
   check strict upnp 'direct'
+  check open strict 'direct'
   check counting cone 'direct'
   check cone noudp 'peer-relay · UDP blocked on their network'
   check noudp cone 'peer-relay · UDP blocked on your network'

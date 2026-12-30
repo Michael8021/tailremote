@@ -3,11 +3,13 @@
 // --find-direct: only the relay works at first; the session must move to a direct path once there is one.
 // --gentle: a Mac somebody uses: no clicks, and its clipboard stays as it is.
 // --no-udp: the host's network blocks UDP; its media must come through a WebSocket.
+// --trace relay | direct | port: the notes a page keeps of its connection (see trace.go) of a session that
+//   stays on the relay, never uses it, or gets through to a port the host never told.
 import { chromium } from 'playwright';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +20,7 @@ const { values: opt } = parseArgs({
     relay: { type: 'string' }, host: { type: 'string' }, engine: { type: 'string' }, video: { type: 'string' },
     'relay-only': { type: 'boolean', default: false }, 'find-direct': { type: 'boolean', default: false },
     'no-udp': { type: 'boolean', default: false }, // Used by nat.sh:
-    public: { type: 'string' }, other: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, 'max-latency': { type: 'string' }, port: { type: 'string', default: '18790' },
+    public: { type: 'string' }, other: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, 'max-latency': { type: 'string' }, port: { type: 'string', default: '18790' }, trace: { type: 'string' },
     channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false }, gentle: { type: 'boolean', default: false },
   },
 });
@@ -170,6 +172,51 @@ async function checkFiles(direct) {
   console.log(JSON.stringify({ direct, upMBps: Math.round(size / up.ms / 100) / 10, fpsMeanwhile: up.fps, downMBps: Math.round(size / downMs / 100) / 10 }));
 }
 
+async function checkTrace() {
+  const sent = () => said.filter((r) => r.pathname === '/assist/trace').length;
+  const text = () => readFileSync(traceFile('log'), 'utf8');
+  if (opt.trace === 'direct') {
+    // It may pass through the relay for a moment first.
+    const before = await notes();
+    await page.waitForTimeout(8000);
+    const after = await notes();
+    assert(after.length === before.length && before.length <= 1 && before.every((r) => r.result === 'direct'), 'notes: ' + JSON.stringify(after));
+    assert(sent() === 0, 'notes were sent without being asked for');
+    return;
+  }
+  if (opt.trace === 'port') {
+    const [note] = await until(async () => { const all = await notes(); return all.at(-1)?.result === 'direct' && all.slice(-1); }, 'a note of leaving the relay');
+    console.log(JSON.stringify({ note }));
+    const told = note.theirs.map((t) => t.split(':').at(-1));
+    const met = note.pairs.filter((p) => p.remote.startsWith('prflx') && p.requestsReceived > 0);
+    assert(met.length && met.every((p) => !told.includes(p.remote.split(':').at(-1))), 'the new port of the host is not in the note');
+    return;
+  }
+  await until(async () => (await notes()).length >= 2, 'two notes', 40000);
+  const polls = said.filter((r) => r.pathname === '/assist/state').slice(-4);
+  assert(sent() === 0, 'notes were sent without being asked for');
+  assert(polls.at(-1).at - polls[0].at > 13000, 'the page asks more often than every 5 seconds');
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth > 0, null, { timeout: 30000 });
+  await traceOn();
+  // What was noted before the switch and before the reload, and what comes after both.
+  await until(() => [1, 2].every((load) => traceLog().some((r) => r.load === load)), 'notes of both pages', 45000);
+  const log = traceLog();
+  assert(new Set(log.map((r) => r.round)).size === log.length, 'notes came twice');
+  assert(log.some((r) => r.kind === 'search' && r.pairs?.length), 'no search was noted');
+  const secrets = await page.evaluate(() => window.__pcs.at(-1).localDescription.sdp.match(/a=ice-(?:ufrag|pwd):(\S+)/g).map((l) => l.split(':')[1]));
+  assert(![...secrets, 'ufrag', 'a=candidate', '10.0.0.'].some((s) => text().includes(s)), 'the notes say too much');
+  console.log(JSON.stringify({ notes: log.length, bytes: Math.round(text().length / log.length), posts: sent(), note: log.at(-1) }));
+  // The end of the session clears the page's notes.
+  const portal = await page.context().newPage();
+  await portal.goto(origin + '/assist/');
+  await portal.evaluate(() => fetch('/assist/end', { method: 'POST', body: '{}' }));
+  await page.waitForURL(origin + '/assist/', { timeout: 10000 });
+  await page.waitForSelector('#connect:not([hidden])');
+  assert(await page.evaluate(() => sessionStorage.getItem('trTrace')) === null, 'the notes outlived the session');
+  await until(() => !existsSync(traceFile('on')), 'the switch to go off', 5000);
+}
+
 // Stands in for the public STUN server that the page asks besides the relay.
 const otherStun = createSocket('udp4');
 otherStun.on('message', (request, from) => {
@@ -183,13 +230,24 @@ otherStun.on('message', (request, from) => {
   otherStun.send(reply, from.port, from.address);
 });
 
+// The owner's side of it, as deploy.sh trace does it.
+const traceFile = (name) => join(temp, 'trace', name);
+const traceLog = () => { try { return readFileSync(traceFile('log'), 'utf8').trimEnd().split('\n').map(JSON.parse); } catch { return []; } };
+async function traceOn() {
+  writeFileSync(traceFile('new'), '');
+  renameSync(traceFile('new'), traceFile('on'));
+  await until(() => existsSync(traceFile('status')) && readFileSync(traceFile('status'), 'utf8').startsWith('on: '), 'the switch');
+}
+const notes = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('trTrace')).records);
+const said = [];
+
 let relay, host, browser, page;
 try {
   await new Promise((ready) => otherStun.bind(stunPort + 95, opt.other ?? lan, ready));
   writeFileSync(join(temp, 'key'), loginKey);
   relay = start(opt.relay, [
     '-listen', `${address}:${opt.port}`, '-origin', origin, '-public-ip', lan, '-turn-port', String(turnPort),
-    '-web', join(repo, 'web'), '-portal', join(repo, 'assist/portal'), '-login-key-file', join(temp, 'key'), ...(opt.public ? ['-turn-listen', opt.public] : ['-allow-private-peers']),
+    '-web', join(repo, 'web'), '-portal', join(repo, 'assist/portal'), '-login-key-file', join(temp, 'key'), '-trace-dir', join(temp, 'trace'), ...(opt.public ? ['-turn-listen', opt.public] : ['-allow-private-peers']),
     '-relay-min', String(turnPort + 100), '-relay-max', String(turnPort + 140),
     ...(opt['no-udp'] ? [] : ['-stun-alt-port', String(stunAltPort)]), ...(opt['relay-only'] ? ['-relay-only'] : []),
   ]);
@@ -241,6 +299,7 @@ try {
   const problems = [];
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
   page.on('pageerror', (e) => problems.push(String(e)));
+  page.on('request', (r) => { const { pathname } = new URL(r.url()); if (pathname.startsWith('/assist/')) said.push({ pathname, at: Date.now() }); });
   await page.addInitScript(({ relayFirst, other }) => {
     const Native = window.RTCPeerConnection;
     window.__pcs = [];
@@ -248,7 +307,7 @@ try {
       constructor(config) {
         const text = JSON.stringify(config);
         config = JSON.parse(text.replace('stun:stun.cloudflare.com:3478', other));
-        super(relayFirst ? { ...config, iceTransportPolicy: 'relay' } : config);
+        super(relayFirst && text.includes('turn:') ? { ...config, iceTransportPolicy: 'relay' } : config);
         if (text.includes('turn:')) window.__pcs.push(this); // Not the one that only asks for addresses.
       }
     };
@@ -361,7 +420,18 @@ try {
     console.log(JSON.stringify({ failedSearchGapMs, switchMs, switchGapMs: await gap(), attempts: attempts.length }));
     assert(!attempts.some((a) => a.relay), 'a search used the relay');
     assert(await page.evaluate(() => window.__pcs.length) === 1, 'the session was rebuilt');
+    // Every round on the relay left a note, and so did leaving it. They come once asked for, not before.
+    const kept = await notes();
+    assert(kept.length >= 3 && kept[0].kind === 'first' && kept.slice(0, -1).every((r) => r.result === 'relay') && kept.at(-1).result === 'direct', 'notes: ' + JSON.stringify(kept));
+    assert(!said.some((r) => r.pathname === '/assist/trace'), 'notes were sent without being asked for');
+    await traceOn();
+    await until(() => traceLog().length === kept.length, 'the notes', 15000);
+    await page.waitForTimeout(11000);
+    assert(traceLog().length === kept.length && (await notes()).length === kept.length, 'a direct connection leaves notes, or they come twice');
+    console.log(JSON.stringify({ notes: kept.length, bytes: Math.round(readFileSync(traceFile('log')).length / kept.length) }));
   }
+  if (opt.trace) await checkTrace();
+  if (opt.trace !== 'relay') { // That one has ended.
   const stats = await page.evaluate(async () => {
     const all = [...(await window.__pcs.at(-1).getStats()).values()];
     const pair = all.find((s) => s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated && s.id === (all.find((t) => t.type === 'transport')?.selectedCandidatePairId ?? s.id));
@@ -428,6 +498,7 @@ try {
       await shows(/ idle$/);
     }
     assert(host.exitCode === null, 'the app went away with the session');
+  }
   }
   }
   console.log('PASS');

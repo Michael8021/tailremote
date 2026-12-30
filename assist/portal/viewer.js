@@ -1,7 +1,7 @@
 // Runs before the TailRemote web client on assist pages: adds STUN/TURN and makes the
 // offer carry its candidates, because the host sits behind a NAT and cannot be dialed first.
 (() => {
-  const { iceServers, relayOnly, page } = window.__trAssist;
+  const { iceServers, relayOnly, page, trace: traceID } = window.__trAssist;
   const Native = window.RTCPeerConnection;
   // Only ever asked for our public address. Not our server: proxies are often told to leave that one alone.
   const otherStun = 'stun:stun.cloudflare.com:3478';
@@ -58,13 +58,118 @@
     };
   }
 
+  function pairInUse(report) {
+    const all = [...report.values()];
+    return report.get(all.find((s) => s.type === 'transport')?.selectedCandidatePairId) ??
+      all.find((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
+  }
+  const throughRelay = (report, pair) => pair && [pair.localCandidateId, pair.remoteCandidateId].some((id) => report.get(id)?.candidateType === 'relay');
   async function isRelayed(pc) {
     const report = await pc.getStats();
-    const all = [...report.values()];
-    const pair = report.get(all.find((s) => s.type === 'transport')?.selectedCandidatePairId) ??
-      all.find((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
-    return pair && [pair.localCandidateId, pair.remoteCandidateId].some((id) => report.get(id)?.candidateType === 'relay');
+    return throughRelay(report, pairInUse(report));
   }
+
+  // What a session on the relay tried, to find out later on which side its packets got lost. The notes
+  // stay in this tab unless the server asks for them (deploy.sh trace). They only read what the browser
+  // counted anyway, and nothing that goes wrong here may disturb the connection.
+  const trace = (() => {
+    const key = 'trTrace';
+    const counters = ['requestsSent', 'responsesReceived', 'requestsReceived', 'responsesSent'];
+    let log = { id: traceID, loads: 0, rounds: 0, records: [] };
+    let open = null;
+    let sending = false;
+    let over = false;
+    try {
+      const old = JSON.parse(sessionStorage.getItem(key));
+      if (old?.id === traceID && Array.isArray(old.records)) log = old;
+    } catch {}
+    log.loads++;
+    const save = () => { try { if (!over) sessionStorage.setItem(key, JSON.stringify(log)); } catch {} };
+    save();
+
+    const isPrivate = (a) => /^(10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.|^(f[cd]|fe[89ab]|::1$)|\.local$/i.test(a);
+    const place = (type, address, port) => `${type} ${!address ? '' : isPrivate(address) ? 'lan' : address.includes(':') ? `[${address}]` : address}:${port}`;
+    const end = (c, mine) => mine && c.candidateType === 'host' ? 'host' : place(c.candidateType, c.address ?? c.ip, c.port);
+    const offered = (description, wanted) => [...new Set([...(description?.sdp ?? '').matchAll(/^a=candidate:(?:\S+ ){4}(\S+) (\d+) typ (\w+)/gm)]
+      .filter(([, address, , type]) => wanted(type, address)).map(([, address, port, type]) => place(type, address, port)))].slice(0, 12);
+
+    async function sample() {
+      const record = open;
+      if (!record) return;
+      const { pc, pairs, data } = record;
+      const report = await pc.getStats();
+      if (open !== record) return;
+      const used = pairInUse(report);
+      for (const pair of report.values()) {
+        if (pair.type !== 'candidate-pair') continue;
+        const [local, remote] = [report.get(pair.localCandidateId), report.get(pair.remoteCandidateId)];
+        if (!local || !remote) continue;
+        if (local.networkType && local.networkType !== 'unknown') data.net = local.networkType;
+        // The browser forgets pairs that failed, and starts over with every search.
+        const kept = pairs.get(pair.id) ?? {};
+        const next = { local: end(local, true), remote: end(remote), state: pair.state };
+        if (pair === used) next.used = true;
+        for (const name of counters) next[name] = Math.max(kept[name] ?? 0, pair[name] ?? 0);
+        pairs.set(pair.id, next);
+      }
+      data.mine = offered(pc.localDescription, (type) => type === 'srflx');
+      data.theirs = offered(pc.remoteDescription, (type, address) => !isPrivate(address));
+      const relayed = throughRelay(report, used);
+      if (relayed) record.relayed = true;
+      else if (relayed === false && record.relayed) close('direct'); // The moment it leaves the relay.
+      else if (relayed === false) open = null; // Direct from the start: nothing to find out.
+    }
+
+    function close(result) {
+      if (!open) return;
+      const { pc, pairs, data } = open;
+      open = null;
+      // A port that the other side never told is what matters most.
+      const weight = (pair) => (pair.remote.startsWith('prflx') ? 2 : 0) + (pair.requestsReceived || pair.used ? 1 : 0);
+      data.pairs = [...pairs.values()].sort((a, b) => weight(b) - weight(a)).slice(0, 12);
+      if (checked.pc === pc && checked.result) data.check = checked.result;
+      data.result = result;
+      log.records = [...log.records, data].slice(-20);
+      save();
+    }
+
+    async function begin(pc, kind) {
+      await sample().catch(() => {}); // An old connection may be gone already.
+      close(open?.relayed ? 'relay' : 'unconnected');
+      open = { pc, pairs: new Map(), relayed: kind === 'search', data: { time: Date.now(), load: log.loads, round: ++log.rounds, kind } };
+    }
+
+    async function send() {
+      const records = log.records.filter((record) => !record.sent);
+      if (sending || !records.length) return;
+      sending = true;
+      try {
+        while (records.length > 1 && JSON.stringify(records).length > 60000) records.pop();
+        const response = await nativeFetch('/assist/trace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: traceID, records: records.map(({ sent, ...record }) => record) }),
+        });
+        if (response.ok) for (const record of records) record.sent = true;
+        save();
+      } finally {
+        sending = false;
+      }
+    }
+
+    const quietly = (task) => async (...args) => { try { await task(...args); } catch {} };
+    setInterval(quietly(sample), 2000);
+    return {
+      begin: quietly(begin),
+      send: quietly(send),
+      failed: (error) => { if (open) open.data.error = error?.message === 'refused' ? 'refused' : String(error?.name); },
+      leave: quietly(() => close(open?.relayed ? 'relay' : 'unconnected')),
+      clear() {
+        over = true;
+        try { sessionStorage.removeItem(key); } catch {}
+      },
+    };
+  })();
 
   const zh = navigator.language.startsWith('zh');
   const reasons = {
@@ -73,6 +178,7 @@
     strict: zh ? '你的代理或网络限制直连' : 'your network or proxy allows no direct path',
     hostStrict: zh ? '对方网络限制直连' : 'their network allows no direct path',
     none: zh ? '双方网络未能打通' : 'no direct path found',
+    unknown: zh ? '未能确认原因' : 'could not tell why',
   };
   // Both sides ask two ports of the server for their public address. No answer: UDP is blocked.
   // Two different ports: the network gives every destination another one, so what a side tells
@@ -83,17 +189,19 @@
   }
   // Our server may see the real address while a proxy sends what goes elsewhere, the other computer
   // included, from another one. So ask a server elsewhere as well, from the same port.
-  let readdressed = null;
   let checked = {};
-  async function checkAddress(current) {
+  async function checkAddress(check) {
     const pc = new Native({ iceServers: [...ofScheme('stun:'), { urls: otherStun }] });
     try {
       pc.createDataChannel('');
+      let refused = false;
+      pc.addEventListener('icecandidateerror', ({ url }) => { refused ||= url === otherStun; });
       const addresses = gathered(pc, () => false);
       await pc.setLocalDescription();
       await addresses;
       const seen = new Set((await givenPorts(pc)).map((s) => s.address + ' ' + s.port));
-      readdressed = seen.size > 1 ? current : null;
+      // The same address twice shows up only once. Then it is the end of the search that says both answered.
+      check.result = seen.size > 1 ? 'different' : pc.iceGatheringState === 'complete' && !refused && seen.size ? 'same' : 'none';
     } finally {
       pc.close();
     }
@@ -102,13 +210,16 @@
     if (relayOnly || pc !== asked.pc) return '';
     const now = Date.now();
     if (checked.pc !== pc || now - checked.at > 15000) {
-      checked = { pc, at: now };
-      checkAddress(pc).catch(() => {});
+      checked = { pc, at: now, result: checked.pc === pc ? checked.result : undefined };
+      const check = checked;
+      checkAddress(check).catch(() => { check.result = 'none'; });
     }
     if (now - asked.at < 12000) return ''; // Still trying.
     const mine = publicPorts(pc.currentLocalDescription);
     const theirs = publicPorts(pc.currentRemoteDescription);
-    return ' · ' + reasons[mine === 0 ? 'udp' : theirs === 0 ? 'hostUdp' : mine > 1 || readdressed === pc ? 'strict' : theirs > 1 ? 'hostStrict' : 'none'];
+    const why = mine === 0 ? 'udp' : theirs === 0 ? 'hostUdp' : mine > 1 || checked.result === 'different' ? 'strict' : theirs > 1 ? 'hostStrict' :
+      checked.result === 'same' ? 'none' : checked.result && 'unknown';
+    return why ? ' · ' + reasons[why] : '';
   }
 
   // A network that gives every destination another port may count them up. The last ones it gave
@@ -138,6 +249,7 @@
       asked = { pc, at: Date.now() };
       const { sessionID, iceRestart, files } = await response.clone().json();
       session = iceRestart ? { pc, id: sessionID } : null;
+      trace.begin(pc, 'first');
       window.__trFiles?.use(files ? pc : null, async () => await isRelayed(pc) === false);
       return response;
     }
@@ -154,6 +266,7 @@
   // until a direct path works, and nothing changes if none does.
   async function findDirect({ pc, id }) {
     if (await isRelayed(pc) !== true || pc.signalingState !== 'stable') return;
+    await trace.begin(pc, 'search');
     const before = await givenPorts(pc);
     if (!lastPorts.size) lastPorts = new Map(before.map((s) => [s.url, s.port]));
     pc.setConfiguration(configuration(ofScheme('stun:')));
@@ -188,7 +301,7 @@
     if (now - current.since < (publicPorts(current.pc.currentLocalDescription) > 1 ? 2000 : 12000)) return;
     lastSearch = now;
     // A failed request may work the next time.
-    switching = findDirect(current).catch(() => {}).finally(() => { switching = null; });
+    switching = findDirect(current).catch(trace.failed).finally(() => { switching = null; });
   }
   if (Native) {
     setInterval(search, 1000, 15000);
@@ -197,14 +310,20 @@
   }
 
   // Closing the last page ends the session at once instead of leaving the other computer open.
+  window.addEventListener('pagehide', trace.leave);
   window.addEventListener('pagehide', () => navigator.sendBeacon('/assist/leave', JSON.stringify({ page })));
   window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload(); });
 
   setInterval(async () => {
     try {
       const response = await fetch('/assist/state', { cache: 'no-store' });
-      const { state } = await response.json();
-      if (state !== 'active') location.replace('/assist/');
+      const { state, trace: wanted } = await response.json();
+      if (state !== 'active') {
+        trace.clear();
+        location.replace('/assist/');
+      } else if (wanted) {
+        trace.send();
+      }
     } catch {}
   }, 5000);
 })();

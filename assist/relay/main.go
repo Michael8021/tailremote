@@ -57,6 +57,7 @@ type config struct {
 	portalDir   string
 	loginKey    []byte
 	relayOnly   bool
+	traceDir    string
 }
 
 type server struct {
@@ -71,6 +72,7 @@ type server struct {
 	codeLimit  *limiter
 	agentLimit *limiter
 	proxy      *httputil.ReverseProxy
+	trace      *traceStore
 }
 
 func newServer(cfg config) (*server, error) {
@@ -86,6 +88,7 @@ func newServer(cfg config) (*server, error) {
 		loginAll:   newLimiter(60, time.Hour),
 		codeLimit:  newLimiter(10, time.Minute),
 		agentLimit: newLimiter(20, time.Minute),
+		trace:      newTraceStore(cfg.traceDir),
 	}
 	s.proxy = &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
@@ -267,6 +270,10 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if name == "trace" { // Larger than the rest.
+		s.serveTrace(w, r)
+		return
+	}
 	var body struct{ Code, Page string }
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
 		fail(w, http.StatusBadRequest, "request")
@@ -305,7 +312,7 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
 	s.hub.mu.Lock()
-	out := map[string]string{"state": "login"}
+	out := map[string]any{"state": "login"}
 	if v := s.viewerLocked(r); v != nil {
 		// The desktop page asks all the time, so a login does not run out during a session.
 		if now := s.hub.now(); v.agent != nil && v.agent.state == stateActive && v.until.Sub(now) < viewerLifetime-time.Minute {
@@ -322,6 +329,9 @@ func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
 			out["name"], out["state"] = a.name, "requested"
 			if a.state == stateActive {
 				out["state"] = "active"
+				if s.hub.now().Before(a.traceUntil) {
+					out["trace"] = true
+				}
 			}
 		}
 	}
@@ -399,7 +409,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hub.mu.Lock()
 	var ice []map[string]any
-	var pageID string
+	var pageID, traceID string
 	if v := s.viewerLocked(r); v != nil && v.agent != nil && v.agent.state == stateActive {
 		addr := net.JoinHostPort(s.cfg.turnHost, fmt.Sprint(s.cfg.turnPort))
 		stun := []string{"stun:" + addr}
@@ -413,6 +423,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 				"username": v.agent.turnUser, "credential": v.agent.turnPass,
 			},
 		}
+		traceID = v.agent.traceID
 		if r.Method == http.MethodGet {
 			pageID = randomToken()
 			v.agent.pages[pageID] = true
@@ -434,7 +445,7 @@ func (s *server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// json.Marshal escapes <, > and &, so the value cannot leave the script element.
-	settings, _ := json.Marshal(map[string]any{"iceServers": ice, "relayOnly": s.cfg.relayOnly, "page": pageID})
+	settings, _ := json.Marshal(map[string]any{"iceServers": ice, "relayOnly": s.cfg.relayOnly, "page": pageID, "trace": traceID})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self'; "+
@@ -470,6 +481,7 @@ func (s *server) sweepLoop(ctx context.Context) {
 				}
 			}
 			s.hub.mu.Unlock()
+			s.sweepTrace()
 		}
 	}
 }
@@ -523,6 +535,7 @@ func main() {
 	flag.StringVar(&cfg.webDir, "web", "web", "TailRemote web client")
 	flag.StringVar(&cfg.portalDir, "portal", "portal", "assist pages")
 	flag.BoolVar(&cfg.relayOnly, "relay-only", false, "force media through TURN (testing)")
+	flag.StringVar(&cfg.traceDir, "trace-dir", filepath.Join(os.TempDir(), "trace"), "folder for connection notes, see deploy.sh trace")
 	minPort := flag.Uint("relay-min", 49160, "first TURN relay port")
 	maxPort := flag.Uint("relay-max", 49200, "last TURN relay port")
 	turnListen := flag.String("turn-listen", "0.0.0.0", "TURN bind address")

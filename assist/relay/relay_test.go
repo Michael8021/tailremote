@@ -38,7 +38,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	ts := httptest.NewUnstartedServer(nil)
 	origin := "http://" + ts.Listener.Addr().String()
-	s, err := newServer(config{origin: origin, publicIP: "203.0.113.1", turnHost: "203.0.113.1", turnPort: 3478, webDir: web, portalDir: "../portal", loginKey: testKey})
+	s, err := newServer(config{origin: origin, publicIP: "203.0.113.1", turnHost: "203.0.113.1", turnPort: 3478, webDir: web, portalDir: "../portal", loginKey: testKey, traceDir: filepath.Join(t.TempDir(), "trace")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +478,7 @@ func TestLargeTransfersInParallel(t *testing.T) {
 }
 
 func TestGetPageFitsTheComputer(t *testing.T) {
-	s, err := newServer(config{origin: "http://assist.test", portalDir: "../portal", loginKey: testKey})
+	s, err := newServer(config{origin: "http://assist.test", portalDir: "../portal", loginKey: testKey, traceDir: filepath.Join(t.TempDir(), "trace")})
 	if err != nil {
 		t.Fatal(err)
 	}

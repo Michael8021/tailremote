@@ -65,6 +65,9 @@ type agent struct {
 	pages     map[string]bool // Open desktop pages.
 	transport *http.Transport
 	detours   int // Open media links, for a host without UDP.
+
+	traceID    string    // Tells the viewer's page which session its notes belong to.
+	traceUntil time.Time // The page is asked for its notes until then.
 }
 
 // link is one WebSocket connection of an agent; resuming replaces it.
@@ -108,6 +111,12 @@ type hub struct {
 
 func newHub() *hub {
 	return &hub{agents: map[string]*agent{}, codes: map[string]*agent{}, now: time.Now}
+}
+
+func (h *hub) clock() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.now()
 }
 
 func cleanName(s string) string {
@@ -236,7 +245,7 @@ func (h *hub) onMessage(a *agent, l *link, m message) {
 			return
 		}
 		a.state, a.since, a.token = stateActive, h.now(), m.Token
-		a.turnUser, a.turnPass = randomToken(), randomToken()
+		a.turnUser, a.turnPass, a.traceID = randomToken(), randomToken(), randomToken()
 	case "deny":
 		if a.state == stateRequested {
 			h.detachViewerLocked(a, "denied")

@@ -13,7 +13,7 @@ export CURL_CA_BUNDLE=$T/ca.pem
 printf '%s\n' 'SSH="sudo bash -c"' DOMAIN=assist.test "PUBLIC_IP=$IP" CERT_DIR=/etc/assist-test "EXE=$T/exe" "MAC_ZIP=$T/zip" > "$T/env"
 echo mac > "$T/zip"
 
-deploy() { assist/deploy/deploy.sh "$T/env" "$1"; }
+deploy() { assist/deploy/deploy.sh "$T/env" "$@"; }
 served() { curl -fsS --resolve "assist.test:443:$IP" "https://assist.test/download${1:-}"; }
 login() {
   curl -sS -o /dev/null -w '%{http_code}' --resolve "assist.test:443:$IP" -H 'Origin: https://assist.test' \
@@ -44,6 +44,10 @@ expect "the same code again" "$(login "$used")" 401
 deploy install
 code
 expect "install again" "$(login "$used")" 200
+
+expect "notes without a session" "$(deploy trace on "a PC's name")" "not turned on: 0 sessions match"
+expect "no notes" "$(deploy trace show 2>&1)" "No notes."
+deploy trace off
 
 git config user.name test && git config user.email test@example.com
 git commit -q --allow-empty -m "Another commit, the same relay"

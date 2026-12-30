@@ -46,6 +46,7 @@ async function refresh(error = '') {
     polling = setTimeout(refresh, 3000);
     return;
   }
+  if (status.state !== 'active') try { sessionStorage.removeItem('trTrace'); } catch {} // See viewer.js.
   const waiting = !$('waiting').hidden;
   if (status.state === 'active') {
     if (waiting) {

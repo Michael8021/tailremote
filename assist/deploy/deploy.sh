@@ -2,13 +2,15 @@
 # deploy.sh <config> install    A new Debian or Ubuntu server, from nothing. Safe to run again.
 # deploy.sh <config> update     This commit's relay, pages and apps. Goes back by itself if they do not work.
 # deploy.sh <config> rollback   What ran before the last update.
+# deploy.sh <config> trace on [computer] | show | off
+#   Notes of a connection that stays on the relay: from the one session running now, for 30 minutes at most.
 # The config is a copy of example.env, kept outside the repository.
 set -euo pipefail
 
 die() { echo "$*" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-[ $# = 2 ] || { sed -n '2,5s/^# //p' "$0"; exit 2; }
+[ $# = 2 ] || [ "${2:-}" = trace ] || { sed -n '2,7s/^# //p' "$0"; exit 2; }
 
 NAME=tailremote-assist
 CERT_DIR=
@@ -235,6 +237,29 @@ EOF
   echo "Ready: https://$DOMAIN"
 }
 
+# The relay's /tmp is its own (PrivateTmp) and goes with it. Everything there is done as the relay's user,
+# so a link planted in it cannot lead root anywhere.
+trace() {
+  local inside='pid=$(systemctl show -p MainPID --value "$NAME"); [ "$pid" != 0 ] || { echo "The relay does not run." >&2; exit 1; }
+    inside() { nsenter -t "$pid" -m setpriv --reuid "$(id -u "$NAME")" --regid "$(id -g "$NAME")" --clear-groups sh -c "umask 077; cd /tmp/trace && { $1; }"; }
+    inside true 2>/dev/null || { echo "This relay keeps no notes; update it." >&2; exit 1; }'
+  case ${1:-} in
+    on) printf '%s\n' "${2:-}" | remote_with "$inside"'
+      inside "cat > new; rm -f status; mv new on"
+      for _ in {1..25}; do
+        if inside "test -s status"; then inside "cat status"; exit; fi
+        sleep 0.2
+      done
+      echo "The relay did not react." >&2; exit 1' ;;
+    show) remote "$inside"'
+      inside "if [ -e log ]; then cat log; else echo No notes. >&2; fi"' ;;
+    # The relay looks once a second; after that nothing new is written.
+    off) remote "$inside"'
+      inside "rm -f on"; sleep 2; inside "rm -f log log.new status"' ;;
+    *) die "trace on [computer], trace show or trace off" ;;
+  esac
+}
+
 case $2 in
   install) install_server ;;
   update)
@@ -243,6 +268,7 @@ case $2 in
     swap || { rollback; die "Went back to the version before."; }
     check || { rollback; die "Went back to the version before."; }
     echo "Updated: https://$DOMAIN" ;;
+  trace) trace "${3:-}" "${4:-}" ;;
   rollback) rollback; echo "Went back to the version before." ;;
-  *) die "install, update or rollback" ;;
+  *) die "install, update, rollback or trace" ;;
 esac
