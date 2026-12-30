@@ -223,7 +223,8 @@
 - 模拟网络要去掉 offer 里网页自己的地址，否则开头的包会绕过模拟网络，引擎把基准延迟记低，之后一直以为在排队。
 - Windows 不分大小写：测试用的 `Web` 不能解到仓库目录里，会和 `web` 合成一个。
 - Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
-- CI 偶发失败，重跑能过（2026-12-30 各一次）：`deploy` 安装时 nginx 启动失败，原因没查明，现在失败会打印 nginx 日志；`macos` 的 `testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 只等 1 秒文件关闭，像是机器慢，这是上游的测试，没改。
+- CI 的 `deploy` 任务偶尔在安装时 nginx 启动失败，重跑能过，原因没查明；现在失败会打印 nginx 日志。
+- CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
 
