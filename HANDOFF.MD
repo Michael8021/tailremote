@@ -258,6 +258,7 @@
 - `nat` 里浏览器报 `ERR_NETWORK_CHANGED`，是同时搭别的模拟网络时地址变了，`assist.mjs` 会重新打开页面。
 - CI 的 `macos` 任务会长时间排队，15 分钟分不到机器就算失败（“not acquired by Runner”），是 GitHub 的 Mac 机器不够，重跑即可。它不影响 Windows 的 exe。
 - Mac 剪贴板只有清空时 `changeCount` 加一，随后写入内容不再加，有的程序还一种一种格式地写。只看计数，轮询落在中间就会漏掉这次复制，所以计数和类型列表要一起比较。
+- 测试里 `osascript` 复制文件，约三次有一次只清空、内容没写进去就退出了，剪贴板一直是空的，看起来像 App 漏发。所以测试写完要确认，不在就重写。
 - Mac 端到端测试要用 `TAILREMOTE_UI_TEST=1` 构建的 app，`assist.mjs` 通过标准输入按按钮。在有人用的 Mac 上加 `--gentle`：不点击、不动剪贴板。正式版构建去掉了反射信息，Swift 枚举不能直接打印成名字。
 - CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
@@ -289,11 +290,12 @@ node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 
 **做完未上线**
 
-- Mac 用连接码被控制。本机四种网络（直连、只走中转、封 UDP、先中转再直连）的端到端测试都过。
+- Mac 用连接码被控制。本机四种网络（直连、只走中转、封 UDP、先中转再直连）的端到端测试都过，GitHub 的 Mac 上连同点击和复制文件也都过。
 - 版本号后缀、下载页按系统选择。上线要给服务器的 Nginx 加 `/download/mac`（见 `nginx.conf`），并重启一次 relay。
 
 **没测过、没查明**
 
+- `nat.sh` 的 `viewer proxied, host cone` 在 GitHub 上失败过一次：约 17 秒后重连，还是没有画面。新旧代码随后各重复几十次、共 102 次都正常。现在失败时会打印候选地址和收包情况，再出现就从那里查。
 - 从下载到出码，在一台没装过的 Mac 上走一遍（被拦、授权两项、重新打开）。图解是照系统文案画的。
 - `deploy.sh install` 用真实域名签证书。
 - 真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。

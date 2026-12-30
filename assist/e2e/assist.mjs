@@ -140,7 +140,12 @@ async function checkFiles(direct) {
   const source = join(temp, 'zurück 回.bin');
   if (app) {
     writeFileSync(source, pattern(size));
-    if (mac) execFileSync('osascript', ['-e', `set the clipboard to POSIX file "${source}"`]);
+    // osascript may be gone before what it copied has arrived, and the clipboard then stays empty.
+    if (mac) await until(async () => {
+      execFileSync('osascript', ['-e', `set the clipboard to POSIX file "${source}"`]);
+      await new Promise((r) => setTimeout(r, 200));
+      return execFileSync('osascript', ['-e', 'clipboard info'], { encoding: 'utf8' }).includes('furl');
+    }, 'the copied file on the clipboard');
     else execFileSync('powershell', ['-NoProfile', '-Command', 'Set-Clipboard -LiteralPath $env:FILE'], { env: { ...process.env, FILE: source } });
     await page.waitForSelector('#transferToastAction:not([hidden])', { timeout: 15000 });
   }
