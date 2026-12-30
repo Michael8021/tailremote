@@ -89,6 +89,7 @@ private:
     static void onBulkMessageCb(void* ud, const uint8_t* data, size_t len);
 
     void closeSession();
+    void checkInputBlock();
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
@@ -114,6 +115,7 @@ private:
     std::atomic<uint64_t> connectedAtMs_{0};
     std::atomic<uint64_t> lastKeyframeReqMs_{0};
     std::atomic<uint64_t> lastSasReqMs_{0};
+    std::atomic<uint64_t> lastBlockCheckMs_{0};
     std::atomic<uint64_t> peerEventCount_{0};
     bool timerPeriodActive_ = false;
     int maxBitrateLimit_ = 25000000;

@@ -331,6 +331,10 @@ export function initSession({
             if (msg.ok === false) getTransfer?.()?.showToast(t('sas.requiresUnlock'), 5000);
             return;
           }
+          if (msg.type === 'input-blocked') {
+            getTransfer?.()?.showToast(t(msg.reason === 'secure' ? 'input.blockedSecure' : 'input.blockedAdmin'), 5000);
+            return;
+          }
           if (msg.type === 'cursor-embedded') {
             stage.classList.toggle('cursor-embedded', !!msg.embedded);
             return;

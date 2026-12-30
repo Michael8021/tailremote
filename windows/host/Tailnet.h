@@ -341,6 +341,9 @@ std::string deviceName();
 std::string deviceType();
 bool launchAtLogin();
 void ensureDefaultLaunchAtLogin();
+void removeLaunchAtLogin();
+// Settings, startup entry, firewall rules and pasted files. Call it last, when nothing uses them.
+void clearUserData();
 std::string resolvedLanguage();
 std::string skippedUpdateVersion();
 bool saveSettings(JsonVal, std::string* err = nullptr);
@@ -378,6 +381,9 @@ inline bool configureServeWith(const Tailnet& net, std::string& err, TailnetErrK
     return runTailscale(L"serve --bg --https=7443 http://127.0.0.1:17581", ignored, err, kindOut);
 }
 
+// The downloaded exe that carries the web client itself, made by portable.ps1. It asks for
+// administrator rights, so it must never start by itself from a folder anybody can write to.
+bool isSingleExe();
 std::wstring executablePath(); // A browser may have saved the portable exe under another name.
 std::wstring executableDirectory();
 } // namespace tv

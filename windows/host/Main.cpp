@@ -2,6 +2,7 @@
 #include "media/WgcTrayBridge.h"
 #include "cli/Cli.h"
 #include "Firewall.h"
+#include "Assist.h"
 #include "Host.h"
 #include "I18n.h"
 #include "Json.h"
@@ -33,6 +34,7 @@ int runInstaller(HINSTANCE instance, int show);
 namespace {
 std::atomic_bool quitting = false;
 std::atomic_bool quitRequested = false;
+bool clearRequested = false;
 HANDLE stopEvent = nullptr;
 NOTIFYICONDATAW icon{sizeof(icon)};
 constexpr UINT tray = WM_APP + 1;
@@ -397,6 +399,12 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 2, tv::i18n::tr(lang, tv::i18n::Key::TrayQuit).c_str());
+        // An installed copy shares the settings and has its own uninstaller.
+        if (tv::isSingleExe() && !tv::serviceInstalled() &&
+            RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\TailRemote", L"InstallLocation", RRF_RT_REG_SZ,
+                         nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+            AppendMenuW(menu, MF_STRING, 4, tv::assist::text(lang, tv::assist::Text::Clear).c_str());
+        }
         POINT pt{}; GetCursorPos(&pt); SetForegroundWindow(window);
         auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, window, nullptr);
         DestroyMenu(menu);
@@ -407,7 +415,8 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
                                   cachedUpdate.state == "installing";
             panel(inFlight ? nullptr : L"--check-updates");
         }
-        if (choice == 2 && IsWindow(window)) {
+        if ((choice == 2 || choice == 4) && IsWindow(window)) {
+            clearRequested = choice == 4;
             {
                 std::lock_guard lock(panelLaunchMutex);
                 quitting = true;
@@ -524,7 +533,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         return 0;
     }
     // Fork: a downloaded exe is often for one session only, so it starts at login only if asked to.
-    if (tv::updater::isInstalledBuild()) tv::ensureDefaultLaunchAtLogin();
+    // The single exe never does: with administrator rights, whoever replaces the file would get them too.
+    if (tv::isSingleExe()) tv::removeLaunchAtLogin();
+    else if (tv::updater::isInstalledBuild()) tv::ensureDefaultLaunchAtLogin();
 
     taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};
@@ -611,6 +622,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         CloseHandle(stopEvent);
         stopEvent = nullptr;
     }
+    if (clearRequested) tv::clearUserData();
+    else if (tv::isSingleExe()) tv::removeAssistRule();
     CloseHandle(traySingle);
     if (hostSingle) CloseHandle(hostSingle);
     return result;

@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "input/InputBlock.h"
 #include "media/AmfHevc.h"
 #include "media/MediaClock.h"
 #include "media/TimerResolution.h"
@@ -171,11 +172,25 @@ void Session::onBulkMessageCb(void* ud, const uint8_t* data, size_t len) {
     if (!self->closed_.load(std::memory_order_acquire)) self->link_->receive(data, len);
 }
 
+// At most once a second, and only on a press: moving the mouse stays free of it.
+void Session::checkInputBlock() {
+    const uint64_t now = GetTickCount64();
+    uint64_t prev = lastBlockCheckMs_.load(std::memory_order_relaxed);
+    if (prev != 0 && now - prev < 1000ULL) return;
+    if (!lastBlockCheckMs_.compare_exchange_strong(prev, now, std::memory_order_relaxed)) return;
+    const InputBlock block = inputBlock();
+    if (block == InputBlock::None) return;
+    if (block == InputBlock::AdminWindow) leaveAdminWindow();
+    const uint8_t frame[2] = {0x17u, static_cast<uint8_t>(block)};
+    sendBinary(frame, sizeof(frame));
+}
+
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
     if (data[0] >= 0x01 && data[0] <= 0x09) {
+        if (data[0] == 0x02 || data[0] == 0x05) self->checkInputBlock();
         self->input_.receiveBinary(data, len);
         if (self->textFocus_ &&
             ((len == 11 && data[0] == 0x03 && data[2] == 0) ||

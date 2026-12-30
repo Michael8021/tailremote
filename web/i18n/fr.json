@@ -97,6 +97,8 @@
   "panel.on": "Oui",
   "panel.sendCad": "Envoyer Ctrl+Alt+Suppr",
   "sas.requiresUnlock": "Activez le déverrouillage à distance dans l’app Windows TailRemote pour envoyer Ctrl+Alt+Suppr.",
+  "input.blockedAdmin": "Cette fenêtre administrateur ne peut pas être contrôlée à distance.",
+  "input.blockedSecure": "Quelqu’un doit confirmer ou déverrouiller sur l’autre ordinateur.",
   "panel.advanced": "Avancé et diagnostics",
   "panel.swapCtrlCmd": "Inverser Ctrl / Cmd",
   "panel.relayFixAction": "Copier le prompt de diagnostic IA",

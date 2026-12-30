@@ -89,6 +89,7 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINAR
 
 add_library(rtc STATIC
   host/json/Json.cpp
+  host/input/InputBlock.cpp
   host/input/Stylus.cpp
   host/rtc/Input.cpp
   host/rtc/RtcMedia.cpp
@@ -287,6 +288,10 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_direct_network tests/test_direct_network.cpp)
   target_link_libraries(test_direct_network PRIVATE host)
   add_test(NAME test_direct_network COMMAND test_direct_network)
+
+  add_executable(test_input_block tests/test_input_block.cpp)
+  target_link_libraries(test_input_block PRIVATE rtc)
+  add_test(NAME test_input_block COMMAND test_input_block)
 
   add_executable(test_input tests/test_input.cpp host/rtc/Input.cpp host/input/Stylus.cpp $<TARGET_OBJECTS:noeh_stubs>)
   target_include_directories(test_input PRIVATE host)

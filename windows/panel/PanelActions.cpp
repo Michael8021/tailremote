@@ -3,6 +3,9 @@
 #include "Firewall.h"
 #include "Service.h"
 #include <atomic>
+#include <exdisp.h>
+#include <servprov.h>
+#include <shldisp.h>
 #include "WinFs.h"
 
 namespace panel_ui {
@@ -412,21 +415,63 @@ void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
     render(changed);
 }
 
+// A browser started from here would get administrator rights too, so ask the desktop to start it.
+static bool openFromDesktop(const std::wstring &file, const std::wstring &args) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IShellWindows> windows;
+    ComPtr<IDispatch> found, background;
+    ComPtr<IServiceProvider> services;
+    ComPtr<IShellBrowser> browser;
+    ComPtr<IShellView> view;
+    ComPtr<IShellFolderViewDual> folderView;
+    ComPtr<IDispatch> application;
+    ComPtr<IShellDispatch2> shell;
+    VARIANT none{};
+    long hwnd = 0;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&windows))) ||
+        windows->FindWindowSW(&none, &none, SWC_DESKTOP, &hwnd, SWFO_NEEDDISPATCH, &found) != S_OK ||
+        FAILED(found.As(&services)) ||
+        FAILED(services->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&browser))) ||
+        FAILED(browser->QueryActiveShellView(&view)) ||
+        FAILED(view->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&background))) ||
+        FAILED(background.As(&folderView)) || FAILED(folderView->get_Application(&application)) ||
+        FAILED(application.As(&shell)))
+        return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetShellWindow(), &pid);
+    AllowSetForegroundWindow(pid);
+    BSTR path = SysAllocString(file.c_str());
+    VARIANT arguments{};
+    arguments.vt = VT_BSTR;
+    arguments.bstrVal = SysAllocString(args.c_str());
+    const bool ok = path && arguments.bstrVal && SUCCEEDED(shell->ShellExecuteW(path, arguments, none, none, none));
+    SysFreeString(path);
+    VariantClear(&arguments);
+    return ok;
+}
+
+static bool openFile(const std::wstring &file, const std::wstring &args) {
+    if (tv::vdd::isProcessElevated() && openFromDesktop(file, args))
+        return true;
+    return (INT_PTR)ShellExecuteW(window, nullptr, file.c_str(), args.empty() ? nullptr : args.c_str(), nullptr,
+                                  SW_SHOWNORMAL) > 32;
+}
+
 bool openUrl(const std::wstring &url, bool appMode) {
     const std::wstring defaultExe = queryDefaultHttpsExe();
     if (appMode) {
         if (auto browser = resolveAppModeBrowser(defaultExe, findInstalledBrowser); !browser.empty()) {
             const std::wstring arg = L"--app=" + url;
-            if ((INT_PTR)ShellExecuteW(window, L"open", browser.c_str(), arg.c_str(), nullptr, SW_SHOWNORMAL) > 32)
+            if (openFile(browser, arg))
                 return true;
         }
     }
     if (!defaultExe.empty() && !isSystemUrlWrapperExe(defaultExe)) {
         const std::wstring arg = L"\"" + url + L"\"";
-        if ((INT_PTR)ShellExecuteW(window, L"open", defaultExe.c_str(), arg.c_str(), nullptr, SW_SHOWNORMAL) > 32)
+        if (openFile(defaultExe, arg))
             return true;
     }
-    return (INT_PTR)ShellExecuteW(window, nullptr, url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+    return openFile(url, {});
 }
 
 void connectPeer(size_t i) {

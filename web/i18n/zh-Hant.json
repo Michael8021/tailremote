@@ -97,6 +97,8 @@
   "panel.on": "開",
   "panel.sendCad": "傳送 Ctrl+Alt+Del",
   "sas.requiresUnlock": "請在 Windows 端 TailRemote 應用程式中開啟「遠端解鎖」以傳送 Ctrl+Alt+Del。",
+  "input.blockedAdmin": "這是系統管理員視窗，無法遠端操作。",
+  "input.blockedSecure": "需要對方在電腦上按確認或解鎖。",
   "panel.advanced": "進階與診斷",
   "panel.swapCtrlCmd": "互換 Ctrl / Cmd",
   "panel.relayFixAction": "複製 AI 診斷提示",

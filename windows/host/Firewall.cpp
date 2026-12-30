@@ -372,6 +372,18 @@ bool ensureAssistRule(bool mayPrompt) {
            ruleMatches(saved.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*");
 }
 
+bool removeAssistRule() {
+    if (!isProcessElevated()) return false;
+    ComScope com;
+    if (!com.ok) return false;
+    auto rules = openFirewallRules();
+    Bstr name(kAssistRuleName);
+    ComPtr<INetFwRule> existing;
+    if (!rules || !name || FAILED(rules->Item(name, &existing)) ||
+        !ruleMatches(existing.Get(), fs::normalize(currentExePath()), NET_FW_IP_PROTOCOL_UDP, L"*")) return false;
+    return SUCCEEDED(rules->Remove(name));
+}
+
 bool removeFirewallRules() {
     if (!isProcessElevated()) return false;
     ComScope com;

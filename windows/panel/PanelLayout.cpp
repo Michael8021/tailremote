@@ -398,7 +398,7 @@ void layout() {
         std::clamp(int(std::ceil(measureTextWidth(controls[RemoteUnlock].text, fmtRegular.Get()) / scaleF)) + 23, 68, 150);
     int gap = 16;
     int loginX = width - 20 - loginW;
-    int unlockX = loginX - gap - unlockW;
+    int unlockX = controls[Login].visible ? loginX - gap - unlockW : width - 20 - unlockW;
     const bool footerIconMode = dialogs.updateApplyBusy || model.updateState != "idle";
     int verW = footerIconMode
         ? 26
@@ -762,6 +762,11 @@ void render(bool forceLayout) {
         updateTooltipText(FooterVersion, footerTip);
     }
 
+    // Fork: the single exe never starts by itself (see isSingleExe). An existing service can still be removed.
+    if (tv::isSingleExe()) {
+        showIfChanged(Login, false);
+        showIfChanged(RemoteUnlock, model.remoteUnlock || serviceBusy);
+    }
     enableIfChanged(Login, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
     if (!c.initialized || model.login != c.login) {

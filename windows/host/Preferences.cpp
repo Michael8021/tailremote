@@ -1,9 +1,13 @@
+#include <winsock2.h>
 #include <windows.h>
 #include <powrprof.h>
+#include <shlobj.h>
 #include <wtsapi32.h>
+#include "Firewall.h"
 #include "Json.h"
 #include "I18n.h"
 #include "SettingsStore.h"
+#include "TailHTTP.h"
 #include "Tailnet.h"
 #include "WinFs.h"
 
@@ -89,6 +93,27 @@ void ensureDefaultLaunchAtLogin() {
         DWORD one = 1;
         RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
     }
+}
+void removeLaunchAtLogin() {
+    if (launchAtLogin()) removeValue(run, L"TailRemote");
+}
+void clearUserData() {
+    removeFirewallRules();
+    removeAssistRule();
+    removeLaunchAtLogin();
+    RegDeleteTreeW(HKEY_CURRENT_USER, appUserKey);
+    const auto removeIn = [](const KNOWNFOLDERID& folder, const wchar_t* name) {
+        PWSTR base = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(folder, 0, nullptr, &base)) && base) fs::removeAll(fs::join(base, name));
+        CoTaskMemFree(base);
+    };
+    removeIn(FOLDERID_ProgramData, L"TailRemote");
+    removeIn(FOLDERID_LocalAppData, L"TailRemote");
+    removeIn(FOLDERID_LocalAppData, L"Temp\\TailRemoteClipboard");
+}
+bool isSingleExe() {
+    static const bool single = !http::Server::embedded("index.html").empty();
+    return single;
 }
 std::string deviceName() {
     wchar_t buffer[256]{};

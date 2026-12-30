@@ -38,6 +38,22 @@ try {
         }
         Write-Host "Verified UDP rule on attempt $attempt in $($timer.ElapsedMilliseconds) ms"
     }
+    # Quitting the app takes the rule along.
+    Add-Type -Namespace Assist -Name Window -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+'@
+    $p = Start-Process -FilePath $target -ArgumentList '--tray' -PassThru
+    $deadline = (Get-Date).AddSeconds(20)
+    while (($h = [Assist.Window]::FindWindowW('TailRemoteHost', [NullString]::Value)) -eq [IntPtr]::Zero) {
+        if ((Get-Date) -gt $deadline) { throw 'The app did not start' }
+        Start-Sleep -Milliseconds 200
+    }
+    Start-Sleep 3
+    if ($policy.Rules | Where-Object { $_.Name -like 'TailRemote (*' }) { throw 'A port was opened that nobody asked for' }
+    [void][Assist.Window]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'The app did not quit' }
+    if (Find-AssistRule) { throw 'The rule is still there after quitting' }
 } finally {
     if (Find-AssistRule) { $policy.Rules.Remove($name) }
 }

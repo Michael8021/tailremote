@@ -97,6 +97,8 @@
   "panel.on": "Sí",
   "panel.sendCad": "Enviar Ctrl+Alt+Supr",
   "sas.requiresUnlock": "Activa el desbloqueo remoto en la app de TailRemote para Windows para enviar Ctrl+Alt+Supr.",
+  "input.blockedAdmin": "Esta ventana de administrador no se puede controlar a distancia.",
+  "input.blockedSecure": "Alguien debe confirmar o desbloquear en el otro equipo.",
   "panel.advanced": "Avanzado y diagnóstico",
   "panel.swapCtrlCmd": "Intercambiar Ctrl / Cmd",
   "panel.relayFixAction": "Copiar diagnóstico para IA",

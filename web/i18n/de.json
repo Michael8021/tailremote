@@ -97,6 +97,8 @@
   "panel.on": "Ein",
   "panel.sendCad": "Strg+Alt+Entf senden",
   "sas.requiresUnlock": "Aktiviere „Fernentsperrung“ in der Windows-App von TailRemote, um Strg+Alt+Entf zu senden.",
+  "input.blockedAdmin": "Dieses Administratorfenster lässt sich nicht fernsteuern.",
+  "input.blockedSecure": "Am anderen Computer muss jemand bestätigen oder entsperren.",
   "panel.advanced": "Erweitert & Diagnose",
   "panel.swapCtrlCmd": "Strg / Cmd tauschen",
   "panel.relayFixAction": "KI-Diagnose-Prompt kopieren",

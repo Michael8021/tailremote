@@ -14,6 +14,8 @@ bool ensureFirewallRules(const std::wstring& programPath = {},
                          std::optional<uint16_t> directTcpPort = std::nullopt);
 bool requestElevatedFirewallSync();
 bool ensureAssistRule(bool mayPrompt);
+// Only while it still belongs to this exe. Needs administrator rights.
+bool removeAssistRule();
 bool removeFirewallRules();
 
 } // namespace tv
