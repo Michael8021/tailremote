@@ -188,6 +188,7 @@ try {
         # Earlier versions started from the Run key.
         $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
         Unregister-ScheduledTask TailRemote -Confirm:$false
+        if (!(Test-Path $run)) { New-Item $run | Out-Null } # Not on every runner.
         Set-ItemProperty $run TailRemote "`"$installed`" --tray"
         Start-Process -FilePath $installed
         [void](Wait-Window 'TailRemote.NativePanel' $installed)
