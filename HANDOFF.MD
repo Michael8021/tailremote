@@ -309,11 +309,15 @@
 
 - **没有屏幕时自动建虚拟屏**（用户决定：按需，不随安装装驱动）。显示器一关，Windows 只剩 640×480 的假屏幕，由 CPU 画。
   - `/api/status` 的 `headless` 由 `vdd::needsDisplay()` 算；网页看到它就 `POST /api/displays` 带 `auto:true`。失败后 10 分钟内不再试，照旧显示假屏幕。协助会话永远不建，不往对方电脑装驱动。
-  - 别家的虚拟屏（UU远程的 `GameViewer`）也算屏幕，有它就不建，也不改它的设置。判断看“有显示器标识、且大于 640×480”，不要按名字排除。
+  - 别家的虚拟屏（UU远程的 `GameViewer`）也算屏幕，有它就不建，也不改它的设置。判断看显示器标识，不要按厂商名字排除。假屏幕有三种样子：没有显示器标识；640×480；`ROOT\BasicDisplay` 加 `Default_Monitor`，这种是 1024×768，光看尺寸会漏。没装显卡驱动又读不到显示器信息的真屏幕和第三种分不开，会多出一块，在面板里移除即可。
   - 自动建的在 `HKLM\SOFTWARE\TailRemote\AutomaticVirtualDisplay` 记一笔。没人在看、又有了别的屏幕，10 秒内撤掉；仍然没有别的屏幕就留着，Windows 不许撤掉唯一的屏幕。用户自己点的不撤。
   - 改屏幕要在当前输入桌面上做，锁屏时是另一个桌面，所以 `VirtualDisplay.cpp` 里都包在 `onInputDesktop` 中。
+  - 驱动的发布者不在 Windows 信任名单里，安装时会弹“是否信任此发布者”并一直等，没有屏幕就卡死（`CM_Add_Driver_Package`）。所以由 host 自己装时，先核对固定的 SHA-256 和签名，再把这一个发布者临时加进 `TrustedPublisher`，装完就移除；加之前在 `HKLM\SOFTWARE\TailRemote` 记下指纹，中途断电由卸载补删。主界面上手动装的仍由 Windows 问。
   - Mac 不用装驱动，同一个 `auto` 只在内存里建，最后一个人断开就撤，不写进设置。
   - CI 在 `firewall.ps1` 里停用显卡来模拟没有屏幕。
+
+- 安装程序会先结束正在更新的旧程序，所以旧程序里“等它装完再删下载目录”永远执行不到，每次更新都在 `Windows\Temp` 留一份。清理放在新版启动时和卸载时（`removeStaleStaging`）。
+- Mac 用 `defaults delete` 清设置后，系统会留下一个空的 plist，还可能过一会儿才写。所以清理脚本最后 5 秒内反复删它（`Uninstaller.swift`）。
 
 ### 服务器和 DNS
 

@@ -11,6 +11,7 @@
 #include <devguid.h>
 #include <newdev.h>
 #include <shellapi.h>
+#include <wincrypt.h>
 #include <algorithm>
 #include <cctype>
 #include <cwchar>
@@ -26,6 +27,7 @@ constexpr wchar_t kConfigFile[] = L"C:\\VirtualDisplayDriver\\vdd_settings.xml";
 constexpr wchar_t kOwnKey[] = L"SOFTWARE\\TailRemote";
 constexpr wchar_t kOwnDriver[] = L"InstalledVirtualDisplay";
 constexpr wchar_t kAutomatic[] = L"AutomaticVirtualDisplay";
+constexpr wchar_t kPublisher[] = L"TrustedPublisher";
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\MTTVirtualDisplayPipe";
 
 std::wstring toLowerWide(std::wstring s) {
@@ -50,6 +52,52 @@ bool ownFlag(const wchar_t* name) {
     return RegGetValueW(HKEY_LOCAL_MACHINE, kOwnKey, name, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value;
 }
 
+HCERTSTORE openTrustedPublishers() {
+    return CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"TrustedPublisher");
+}
+
+void untrustPublisher() {
+    BYTE hash[20]{};
+    DWORD size = sizeof(hash);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kOwnKey, kPublisher, RRF_RT_REG_BINARY, nullptr, hash, &size) != ERROR_SUCCESS) return;
+    HCERTSTORE store = openTrustedPublishers();
+    if (!store) return;
+    CRYPT_HASH_BLOB blob{size, hash};
+    if (auto cert = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH, &blob, nullptr))
+        CertDeleteCertificateFromStore(cert);
+    CertCloseStore(store, 0);
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kPublisher);
+}
+
+// Windows asks whether to trust who signed a driver, and waits for an answer that nobody can give without a screen.
+// So the signer of the catalog, which has been verified by now, is trusted while its driver installs.
+bool trustPublisher(const std::wstring& catalog) {
+    HCERTSTORE certs = nullptr;
+    HCRYPTMSG message = nullptr;
+    if (!CryptQueryObject(CERT_QUERY_OBJECT_FILE, catalog.c_str(), CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED,
+                          CERT_QUERY_FORMAT_FLAG_BINARY, 0, nullptr, nullptr, nullptr, &certs, &message, nullptr)) return false;
+    PCCERT_CONTEXT signer = nullptr;
+    bool trusted = false;
+    BYTE hash[20]{};
+    DWORD size = sizeof(hash);
+    HCERTSTORE store = openTrustedPublishers();
+    if (store && CryptMsgGetAndVerifySigner(message, 1, &certs, 0, &signer, nullptr) &&
+        CertGetCertificateContextProperty(signer, CERT_SHA1_HASH_PROP_ID, hash, &size)) {
+        CRYPT_HASH_BLOB blob{size, hash};
+        if (auto known = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH, &blob, nullptr)) {
+            CertFreeCertificateContext(known);
+            trusted = true;
+        } else if (RegSetKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kPublisher, REG_BINARY, hash, size) == ERROR_SUCCESS) {
+            trusted = CertAddCertificateContextToStore(store, signer, CERT_STORE_ADD_NEW, nullptr) != FALSE;
+        }
+    }
+    if (signer) CertFreeCertificateContext(signer);
+    if (store) CertCloseStore(store, 0);
+    CryptMsgClose(message);
+    CertCloseStore(certs, 0);
+    return trusted;
+}
+
 std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
     DISPLAY_DEVICEW dd{};
     dd.cb = sizeof(dd);
@@ -67,7 +115,8 @@ std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
 
 bool applyModeToDevice(const std::wstring& deviceName, int targetW, int targetH, DWORD preferredHz = 0);
 
-// A screen of the PC itself or of another driver. What Windows makes up when there is none has no monitor or is 640x480.
+// A screen of the PC itself or of another driver. What Windows makes up when there is none has no monitor, is 640x480,
+// or is the "default monitor" of its own basic driver.
 bool hasOtherScreen() {
     DISPLAY_DEVICEW dd{};
     dd.cb = sizeof(dd);
@@ -77,8 +126,9 @@ bool hasOtherScreen() {
         monitor.cb = sizeof(monitor);
         DEVMODEW mode{};
         mode.dmSize = sizeof(mode);
-        if (EnumDisplayDevicesW(dd.DeviceName, 0, &monitor, EDD_GET_DEVICE_INTERFACE_NAME) && monitor.DeviceID[0] &&
-            EnumDisplaySettingsExW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &mode, 0) &&
+        if (!EnumDisplayDevicesW(dd.DeviceName, 0, &monitor, EDD_GET_DEVICE_INTERFACE_NAME) || !monitor.DeviceID[0] ||
+            (_wcsicmp(dd.DeviceID, L"ROOT\\BasicDisplay") == 0 && wcsstr(monitor.DeviceID, L"#Default_Monitor#"))) continue;
+        if (EnumDisplaySettingsExW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &mode, 0) &&
             (mode.dmPelsWidth > 640 || mode.dmPelsHeight > 480)) return true;
     }
     return false;
@@ -763,6 +813,7 @@ bool removeVirtualDisplay(std::string& error) {
 void removeOwnDriver() {
     if (!isProcessElevated()) return;
     setAutomatic(false);
+    untrustPublisher();
     if (!ownFlag(kOwnDriver)) return;
     std::vector<std::wstring> packages;
     HDEVINFO devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, nullptr, nullptr, 0);
@@ -799,7 +850,7 @@ bool isProcessElevated() {
 }
 
 namespace detail {
-static int installVdd(const std::vector<std::wstring>& args, std::string* detailOut) {
+static int installVdd(const std::vector<std::wstring>& args, std::string* detailOut, bool silent) {
     // args: ["--install-vdd", zipPath, initialCount, width, height]
     if (args.size() < 2 || !isProcessElevated()) return 2;
     const std::wstring inputZip = args[1];
@@ -836,6 +887,14 @@ static int installVdd(const std::vector<std::wstring>& args, std::string* detail
     }
     const auto infPath = fs::join(driverDir, L"MttVDD.inf");
     if (!fs::exists(infPath)) return 3;
+    struct Trust {
+        bool active;
+        ~Trust() { if (active) untrustPublisher(); }
+    } trust{silent};
+    if (silent && !trustPublisher(fs::join(driverDir, L"MttVDD.cat"))) {
+        if (detailOut) *detailOut = "VDD publisher could not be trusted";
+        return 3;
+    }
 
     const std::wstring configSddl = fs::buildVddConfigDirSddl(fs::activeInteractiveUserSidString());
     if (!fs::ensureProtectedDirectory(kConfigDir, configSddl.c_str())) {
@@ -908,8 +967,8 @@ static int installVdd(const std::vector<std::wstring>& args, std::string* detail
     }
     return 0;
 }
-int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* detailOut) {
-    return onInputDesktop([&] { return installVdd(args, detailOut); });
+int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* detailOut, bool silent) {
+    return onInputDesktop([&] { return installVdd(args, detailOut, silent); });
 }
 } // namespace detail
 

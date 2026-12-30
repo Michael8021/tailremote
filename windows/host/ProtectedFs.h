@@ -204,6 +204,19 @@ inline std::wstring protectedMachineTempRoot() {
     return dir;
 }
 
+// An installer ends the app that downloaded it, which then cannot clean up. So the next start does, and uninstalling.
+inline void removeStaleStaging() {
+    for (const auto& root : {protectedMachineTempRoot(), tempDirectory()}) {
+        std::vector<std::wstring> stale;
+        if (!root.empty()) forEachDirEntry(root, [&](const DirEntry& entry) {
+            if (entry.name.starts_with(L"TailRemoteUpdate-") || entry.name.starts_with(L"TailRemoteVDD-"))
+                stale.push_back(entry.path);
+            return true;
+        });
+        for (const auto& path : stale) removeAll(path);
+    }
+}
+
 inline std::wstring createProtectedStagingDir(const std::wstring& prefix,
                                               bool adminOnly,
                                               DWORD* winErrOut = nullptr) {

@@ -37,6 +37,8 @@ final class UninstallerTests: XCTestCase {
         XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: own.path))
         XCTAssertNotNil(try? fm.destinationOfSymbolicLink(atPath: foreign.path))
         XCTAssertTrue(fm.fileExists(atPath: other.path))
+        let preferences = fm.homeDirectoryForCurrentUser.appending(path: "Library/Preferences/\(domain).plist")
+        XCTAssertFalse(fm.fileExists(atPath: preferences.path))
         XCTAssertNil(CFPreferencesCopyAppValue("Seen" as CFString, domain as CFString))
     }
 }

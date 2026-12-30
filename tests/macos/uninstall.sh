@@ -1,6 +1,7 @@
 #!/bin/bash
 # Only for a disposable Mac: installs the app, gives it permissions, and uninstalls it from its menu.
 set -euo pipefail
+trap 'echo "Failed at line $LINENO" >&2' ERR
 [[ ${CI:-} ]] || { echo 'Only for CI' >&2; exit 2; }
 id=com.reddawn.tailremote
 app=/Applications/TailRemote.app
@@ -13,8 +14,8 @@ wait_for() {
     echo "Timed out: $what" >&2; exit 1
 }
 traces() {
-    find "$HOME/Library" "$HOME/.local" /Library /Applications /usr/local /opt/homebrew/bin -maxdepth 5 \
-        \( -iname '*tailremote*' -o -iname '*reddawn*' \) 2>/dev/null | sort
+    { find "$HOME/Library" "$HOME/.local" /Library /Applications /usr/local /opt/homebrew/bin -maxdepth 5 \
+        \( -iname '*tailremote*' -o -iname '*reddawn*' \) 2>/dev/null || true; } | sort # Some folders are closed.
 }
 [[ ! -e "$app" ]]
 rm -rf "$support" # Of the tests before.
@@ -64,7 +65,11 @@ gone() { [[ ! -e "$app" && ! -e "$support" ]]; }
 wait_for 'the app to delete itself' gone
 if pgrep -x TailRemote; then echo 'Still running' >&2; exit 1; fi
 if defaults read $id 2>/dev/null; then echo 'Preferences are left' >&2; exit 1; fi
-left=$(comm -13 <(echo "$before") <(traces))
+for _ in {1..20}; do
+    left=$(comm -13 <(echo "$before") <(traces))
+    [[ $left ]] || break
+    sleep 1
+done
 [[ -z $left ]] || { echo "Left behind: $left" >&2; exit 1; }
 [[ $(rows) == 0 ]] || { echo 'Permissions are left' >&2; exit 1; }
 echo 'Uninstalled without a trace'

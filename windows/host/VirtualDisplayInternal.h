@@ -10,5 +10,5 @@ bool extractAndVerifyDriverZip(const std::wstring& zipPath,
                                std::wstring& driverDirOut,
                                std::string& errorOut,
                                std::string& detailOut);
-int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* detailOut);
+int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* detailOut, bool silent = false);
 } // namespace tv::vdd::detail

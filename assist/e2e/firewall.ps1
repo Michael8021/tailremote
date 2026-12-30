@@ -124,6 +124,7 @@ try {
             Get-CimInstance Win32_Service | ForEach-Object { 'service ' + ($_.Name -replace '_[0-9a-f]{4,}$') }
             Get-ScheduledTask -TaskPath '\' -ErrorAction Ignore | ForEach-Object { "task $($_.TaskName)" }
             $policy.Rules | ForEach-Object { "firewall $($_.Name)" }
+            Get-ChildItem Cert:\LocalMachine\TrustedPublisher | ForEach-Object { "publisher $($_.Thumbprint)" }
             Get-PnpDevice -Class Display -ErrorAction Ignore | ForEach-Object { "device $($_.InstanceId)" }
             pnputil /enum-drivers | Select-String '\.inf' | ForEach-Object { "driver $("$_".Trim())" }
             & $names 'drive' "$env:SystemDrive\"
@@ -147,15 +148,13 @@ try {
         if ($changes) { throw "Uninstalling $What did not put everything back:`n$($changes -join "`n")" }
         Write-Host "Uninstalling $What left no trace"
     }
-    # The virtual display is a driver that the app downloads when it is wanted.
-    $driver = Join-Path $env:RUNNER_TEMP 'vdd.zip'
-    $source = Get-Content -Raw "$PSScriptRoot/../../windows/host/VirtualDisplayPackage.cpp"
-    Invoke-WebRequest ([regex]::Match($source, 'https://github\.com/[^"]+\.zip').Value) -OutFile $driver
-    function Install-Driver([string]$Path) {
-        $p = Start-Process -FilePath $Path -ArgumentList '--install-vdd', "`"$driver`"", '0', '1920', '1080' -PassThru
-        if (!$p.WaitForExit(60000) -or $p.ExitCode) { throw "Installing the virtual display failed: $($p.ExitCode)" }
-        if (!(Get-PnpDevice -Class Display | Where-Object HardwareID -contains 'Root\MttVDD')) { throw 'No virtual display driver' }
+    function Invoke-Host([string]$Path, $Body) {
+        $key = @{ 'X-TailRemote-Local' = (Get-Content -Raw "$env:ProgramData\TailRemote\local.key").Trim(); Origin = 'http://127.0.0.1:17581' }
+        $more = if ($Body) { @{ Method = 'Post'; Body = $Body; ContentType = 'application/json' } } else { @{} }
+        Invoke-RestMethod "http://127.0.0.1:17581$Path" -Headers $key -TimeoutSec 90 @more
     }
+    function Wait-Host { Wait-For 'the service to answer' { try { (Invoke-Host '/api/status').remoteUnlock } catch { } } }
+    function Test-Driver { Get-PnpDevice -Class Display -ErrorAction Ignore | Where-Object HardwareID -contains 'Root\MttVDD' }
     # A new download next to the older one takes its place and its name, and leaves other files alone.
     $downloads = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'Downloads')).FullName
     $plain = Join-Path $downloads 'TailRemote.exe'
@@ -263,24 +262,22 @@ try {
         Press RemoteUnlock
         Wait-For 'remote unlock of the installed app' { (Get-Unlock).State -eq 'Running' }
         # Without a screen, connecting adds a virtual one. It goes again when there is another screen.
-        function Invoke-Host([string]$Path, $Body) {
-            $key = @{ 'X-TailRemote-Local' = (Get-Content -Raw "$env:ProgramData\TailRemote\local.key").Trim() }
-            $more = if ($Body) { @{ Method = 'Post'; Body = $Body; ContentType = 'application/json' } } else { @{} }
-            Invoke-RestMethod "http://127.0.0.1:17581$Path" -Headers $key -TimeoutSec 180 @more
-        }
         function Show-Screens([string]$When) {
             $s = Invoke-Host '/api/status'
             Write-Host "$When, headless $($s.headless): $($s.displays | ConvertTo-Json -Compress)"
             $s
         }
+        Wait-Host
         $s = Show-Screens 'With a screen'
         if ($s.headless) { throw 'There is a screen' }
         $new = '{"width":2560,"height":1440,"hiDPI":false,"auto":true}'
-        if ((Invoke-Host '/api/displays' $new).isVirtual -or (Get-PnpDevice -Class Display | Where-Object HardwareID -contains 'Root\MttVDD')) {
+        if ((Invoke-Host '/api/displays' $new).isVirtual -or (Test-Driver)) {
             throw 'Added a screen next to another one'
         }
+        $publishers = "$((Get-ChildItem Cert:\LocalMachine\TrustedPublisher).Thumbprint)"
         $cards = @(Get-PnpDevice -Class Display -Status OK)
         $cards | Disable-PnpDevice -Confirm:$false
+        $problem = $null
         try {
             Start-Sleep 5
             $s = Show-Screens 'Without a screen'
@@ -288,11 +285,13 @@ try {
             $timer = [Diagnostics.Stopwatch]::StartNew()
             $d = Invoke-Host '/api/displays' $new
             Write-Host "Added in $($timer.Elapsed.TotalSeconds) s: $($d | ConvertTo-Json -Compress)"
+            if ("$((Get-ChildItem Cert:\LocalMachine\TrustedPublisher).Thumbprint)" -ne $publishers) { throw 'The publisher is still trusted' }
             if (!$d.isVirtual -or !$d.primary -or $d.pixelWidth -ne 2560 -or $d.pixelHeight -ne 1440) { throw 'Not the screen asked for' }
             Start-Sleep 12
             $s = Show-Screens 'With the virtual screen'
             if ($s.headless -or !($s.displays | Where-Object isVirtual)) { throw 'The only screen went away' }
-        } finally { $cards | Enable-PnpDevice -Confirm:$false }
+        } catch { $problem = $_ } finally { $cards | Enable-PnpDevice -Confirm:$false }
+        if ($problem) { Start-Sleep 5; [void](Show-Screens "After '$problem'"); throw $problem }
         Wait-For 'the virtual screen to give way' {
             $all = (Invoke-Host '/api/status').displays
             $all -and !($all | Where-Object isVirtual)
@@ -343,7 +342,8 @@ try {
     Press RemoteUnlock
     Wait-For 'remote unlock' { Test-Unlock }
     Wait-For 'the first app to quit' { $p.HasExited }
-    Install-Driver $gone
+    Wait-Host
+    if (!(Invoke-Host '/api/displays' '{"width":1920,"height":1080}').isVirtual -or !(Test-Driver)) { throw 'No virtual display' }
     $h = Wait-Window 'TailRemoteHost' $gone
     [void][Assist.Window]::PostMessageW($h, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
     Wait-For 'the exe to delete itself' { !(Test-Path -LiteralPath $gone) }

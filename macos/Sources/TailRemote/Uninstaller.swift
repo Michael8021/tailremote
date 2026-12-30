@@ -83,6 +83,11 @@ enum Uninstaller {
         for path in "$@"; do
         case "$path" in /*/*) /bin/rm -rf -- "$path";; esac
         done
+        # The system keeps an empty file of deleted preferences, which it may write a moment later.
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+        /bin/rm -f -- "$HOME/Library/Preferences/$PREFS.plist"
+        /bin/sleep 0.5
+        done
         """
         let paths = leftovers + (app.map { (links ?? commandLinks(to: $0)) + [$0] } ?? [])
         let proc = Process()
