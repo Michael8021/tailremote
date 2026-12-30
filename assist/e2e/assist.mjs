@@ -81,6 +81,8 @@ const pattern = (size) => { const b = Buffer.alloc(size); for (let i = 0; i < si
 // otherwise through the relay, and through the relay again when the direct connection fails halfway.
 async function checkFiles(direct) {
   const relayed = [];
+  const detours = [];
+  page.on('console', (m) => m.text().startsWith('Upload through the relay') && detours.push(m.text()));
   page.on('request', (r) => { const { pathname } = new URL(r.url()); if (pathname.startsWith('/api/files/')) relayed.push(pathname); });
   const upload = (name, size, { cancelAt = Infinity, breakAt = Infinity } = {}) => page.evaluate(async (o) => {
     const data = new Uint8Array(o.size);
@@ -127,7 +129,7 @@ async function checkFiles(direct) {
   arrived(up, size);
   arrived(second, 1_000_000);
   arrived(await upload('empty.bin', 0), 0);
-  assert(relayed.length === (direct ? 0 : 3), `uploads through the relay: ${relayed.length}`);
+  assert(relayed.length === (direct ? 0 : 3), `uploads through the relay: ${relayed.length} ${detours.join('; ')}`);
   if (direct) {
     relayed.length = 0;
     assert((await upload('cancelled.bin', 300_000_000, { cancelAt: 5_000_000 })).aborted, 'upload could not be cancelled');

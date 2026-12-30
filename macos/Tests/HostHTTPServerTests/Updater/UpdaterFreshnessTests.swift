@@ -59,7 +59,7 @@ extension UpdaterMenuTests {
 
     func testAvailableReleaseRefreshesFromLoopbackWhenStale() async throws {
         try await withAdvancingManifest { updater, _, clock, _ in
-            clock.value = clock.value.addingTimeInterval(301)
+            clock.value = clock.value.addingTimeInterval(3601)
             updater.checkIfStale()
             let refreshed = await waitUntil { updater.availableRelease?.version == "2.4.0" }
             XCTAssertTrue(refreshed)
@@ -110,7 +110,7 @@ extension UpdaterMenuTests {
 
     func testRemoteInstallWaitsForActiveBackgroundRefresh() async throws {
         try await withAdvancingManifest { updater, _, clock, downloads in
-            clock.value = clock.value.addingTimeInterval(301)
+            clock.value = clock.value.addingTimeInterval(3601)
             updater.checkIfStale()
             XCTAssertTrue(updater.installAvailableForRemote())
             XCTAssertTrue(updater.installAvailableForRemote())
@@ -124,7 +124,7 @@ extension UpdaterMenuTests {
 
     func testManualCheckDuringBackgroundRefreshShowsAvailableAlert() async throws {
         try await withAdvancingManifest { updater, _, clock, _ in
-            clock.value = clock.value.addingTimeInterval(301)
+            clock.value = clock.value.addingTimeInterval(3601)
             updater.checkIfStale()
             updater.checkForUpdates(manual: true, showAlerts: true, completion: nil)
             let shown = await waitUntil { NonModalAlert.activeAlert(tag: "update-available") != nil }
@@ -138,7 +138,7 @@ extension UpdaterMenuTests {
     func testManualCheckDuringBackgroundRefreshShowsUpToDateAlert() async throws {
         try await withAdvancingManifest { updater, manifest, clock, _ in
             try Data(#"{"version":"2.3.0","platforms":{}}"#.utf8).write(to: manifest)
-            clock.value = clock.value.addingTimeInterval(301)
+            clock.value = clock.value.addingTimeInterval(3601)
             updater.checkIfStale()
             updater.checkForUpdates(manual: true, showAlerts: true, completion: nil)
             let shown = await waitUntil { NonModalAlert.activeAlert(tag: "update-info") != nil }
@@ -152,7 +152,7 @@ extension UpdaterMenuTests {
     func testManualCheckDuringBackgroundRefreshShowsErrorAlert() async throws {
         try await withAdvancingManifest { updater, manifest, clock, _ in
             try Data("invalid manifest".utf8).write(to: manifest)
-            clock.value = clock.value.addingTimeInterval(301)
+            clock.value = clock.value.addingTimeInterval(3601)
             updater.checkIfStale()
             updater.checkForUpdates(manual: true, showAlerts: true, completion: nil)
             let shown = await waitUntil { NonModalAlert.activeAlert(tag: "update-error") != nil }

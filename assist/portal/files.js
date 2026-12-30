@@ -222,7 +222,10 @@
       this.#direct(run, body).then((result) => {
         if (run.aborted) return;
         this.#run = null;
-        if (result.fallback) return super.send(body);
+        if (result.fallback) {
+          console.info('Upload through the relay:', result.error ? String(result.error.stack ?? result.error) : 'no direct connection');
+          return super.send(body);
+        }
         if (result.lost) return this.dispatchEvent(new ProgressEvent('error'));
         this.#result = result;
         this.dispatchEvent(new ProgressEvent('load'));
