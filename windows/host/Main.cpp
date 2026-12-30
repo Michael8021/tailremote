@@ -464,10 +464,11 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
             AppendMenuW(menu, MF_STRING, 3, updateLabel.c_str());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, 2, tv::i18n::tr(lang, tv::i18n::Key::TrayQuit).c_str());
         if (canUninstall()) {
             AppendMenuW(menu, MF_STRING, 4, tv::assist::text(lang, tv::assist::Text::Uninstall).c_str());
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
+        AppendMenuW(menu, MF_STRING, 2, tv::i18n::tr(lang, tv::i18n::Key::TrayQuit).c_str());
         POINT pt{}; GetCursorPos(&pt); SetForegroundWindow(window);
         auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, window, nullptr);
         DestroyMenu(menu);
