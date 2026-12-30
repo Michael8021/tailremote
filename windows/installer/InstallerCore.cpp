@@ -4,7 +4,7 @@
 #include "ProtectedFs.h"
 #include "SetupError.h"
 #include "SmallContainers.h"
-#include "Standing.h"
+#include "Standing.h" #include "Tailnet.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <aclapi.h>
