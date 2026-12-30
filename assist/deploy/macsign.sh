@@ -10,6 +10,6 @@ while IFS= read -r line; do lists+=("$(sed 's/^ *"//; s/"$//' <<<"$line")"); don
 trap 'security list-keychains -d user -s "${lists[@]}"; security lock-keychain "$keychain"' EXIT
 security list-keychains -d user -s "${lists[@]}" "$keychain"
 security unlock-keychain -p "$(cat "$2/password")" "$keychain"
-identity=$(security find-identity -p codesigning "$keychain" | grep -oE -m1 '[0-9A-F]{40}')
+identity=$(grep -oE -m1 '[0-9A-F]{40}' < <(security find-identity -p codesigning "$keychain"))
 codesign --force --timestamp=none --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
