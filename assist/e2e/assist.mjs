@@ -430,6 +430,16 @@ try {
   console.error('FAIL', error.message);
   if (windows) try { console.error('panel', ui('names')), shot('failure'); } catch {}
   console.error('host', host?.log.slice(-6000), '\nrelay', relay?.log.slice(-1500), '\nurl', page?.url());
+  // Where a session that shows nothing got stuck.
+  try {
+    console.error('connections', JSON.stringify(await page.evaluate(() => Promise.all((window.__pcs ?? []).map(async (pc) => {
+      const all = [...(await pc.getStats()).values()];
+      const of = (type) => all.filter((s) => s.type === type);
+      const end = (id) => { const c = all.find((s) => s.id === id); return `${c?.candidateType} ${c?.address}:${c?.port}`; };
+      return { state: `${pc.connectionState} ${pc.iceConnectionState} ${pc.signalingState}`, pairs: of('candidate-pair').map((p) => `${end(p.localCandidateId)} > ${end(p.remoteCandidateId)} ${p.state} ${p.requestsSent}/${p.responsesReceived}`),
+        video: of('inbound-rtp').filter((s) => s.kind === 'video').map((s) => ({ packets: s.packetsReceived, frames: s.framesDecoded, keys: s.keyFramesDecoded, pli: s.pliCount })) };
+    })))));
+  } catch {}
   if (opt.shots && page) { mkdirSync(opt.shots, { recursive: true }); await page.screenshot({ path: join(opt.shots, 'failure.png') }).catch(() => {}); }
   process.exitCode = 1;
 } finally {

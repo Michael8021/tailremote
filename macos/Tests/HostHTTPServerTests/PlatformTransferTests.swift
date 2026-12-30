@@ -52,6 +52,34 @@ final class PlatformTransferTests: XCTestCase {
         XCTAssertEqual(BinaryControlFrame.decode(events[0]), .clipboardRich)
     }
 
+    func testPollWhileSomebodyWritesMissesNothing() throws {
+        let transfer = PlatformTransfer()
+        let pb = NSPasteboard(name: .init("tailremote-test-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        transfer.pasteboard = pb
+        var events: [Data] = []
+        transfer.onClipboardEvent = { events.append($0) }
+
+        pb.clearContents()
+        transfer.pollPasteboard()
+        XCTAssertTrue(events.isEmpty)
+
+        // One type after the other, as AppleScript does.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("zuru\u{308}ck-\(UUID().uuidString)")
+        try Data([1]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        pb.addTypes([.init("com.example.first")], owner: nil)
+        transfer.pollPasteboard()
+        events.removeAll()
+
+        XCTAssertTrue(pb.setString(file.absoluteString, forType: .fileURL))
+        transfer.pollPasteboard()
+        transfer.pollPasteboard()
+        XCTAssertEqual(events.count, 1)
+        guard case .clipboardFile(let files) = BinaryControlFrame.decode(events[0]) else { return XCTFail("no file") }
+        XCTAssertEqual(files.map { Array($0.name.unicodeScalars) }, [Array(file.lastPathComponent.precomposedStringWithCanonicalMapping.unicodeScalars)])
+    }
+
     func testPollEmitsClipboardRichForHtmlWithImageAndFallbackText() throws {
         let transfer = PlatformTransfer()
         var events: [Data] = []

@@ -252,6 +252,7 @@
 - CI 的 `deploy` 任务偶尔失败，是那台 GitHub 机器的 443 端口已被别的程序占用，重跑换一台就过。`install` 现在会先检查 80 和 443，并写出是谁占的；还不知道是哪个程序。
 - `nat` 里浏览器报 `ERR_NETWORK_CHANGED`，是同时搭别的模拟网络时地址变了，`assist.mjs` 会重新打开页面。
 - CI 的 `macos` 任务会长时间排队，15 分钟分不到机器就算失败（“not acquired by Runner”），是 GitHub 的 Mac 机器不够，重跑即可。它不影响 Windows 的 exe。
+- Mac 剪贴板只有清空时 `changeCount` 加一，随后写入内容不再加，有的程序还一种一种格式地写。只看计数，轮询落在中间就会漏掉这次复制，所以计数和类型列表要一起比较。
 - Mac 端到端测试要用 `TAILREMOTE_UI_TEST=1` 构建的 app，`assist.mjs` 通过标准输入按按钮。在有人用的 Mac 上加 `--gentle`：不点击、不动剪贴板。正式版构建去掉了反射信息，Swift 枚举不能直接打印成名字。
 - CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。

@@ -22,9 +22,19 @@ final class PlatformTransfer {
     private nonisolated static let transientPasteboardType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     private var timer: Timer?
     var pasteboard: NSPasteboard = .general {
-        didSet { lastChangeCount = pasteboard.changeCount }
+        didSet { seen = PasteboardState(pasteboard) }
     }
-    private var lastChangeCount = NSPasteboard.general.changeCount
+    // Clearing changes the count, the writing that follows does not, and an app may add one type
+    // after the other. Only both together tell whether everything there has been looked at.
+    private struct PasteboardState: Equatable {
+        let count: Int
+        let types: [NSPasteboard.PasteboardType]
+        init(_ pasteboard: NSPasteboard) {
+            count = pasteboard.changeCount
+            types = pasteboard.types ?? []
+        }
+    }
+    private var seen = PasteboardState(.general)
     private var downloads: [String: DownloadEntry] = [:]
     private var downloadOrder: [String] = []
     private struct DirReservationEntry {
@@ -52,7 +62,7 @@ final class PlatformTransfer {
             HTTPFileIO.async {
                 Self.pruneOldClipboardFiles()
             }
-            lastChangeCount = pasteboard.changeCount
+            seen = PasteboardState(pasteboard)
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.pollPasteboard() }
             }
@@ -96,7 +106,7 @@ final class PlatformTransfer {
         } else if (html == nil || html?.isEmpty == true), let text {
             pb.setString(text, forType: .string)
         }
-        lastChangeCount = pb.changeCount
+        seen = PasteboardState(pb)
     }
 
     nonisolated static func isValidTransferId(_ id: String) -> Bool {
@@ -344,7 +354,7 @@ final class PlatformTransfer {
         } else {
             pb.writeObjects(items.map { $0.url as NSURL })
         }
-        lastChangeCount = pb.changeCount
+        seen = PasteboardState(pb)
     }
 
     func setClipboardFiles(_ filenames: [String]) throws {
@@ -544,9 +554,9 @@ final class PlatformTransfer {
 
     func pollPasteboard() {
         let pb = pasteboard
-        let current = pb.changeCount
-        guard current != lastChangeCount else { return }
-        lastChangeCount = current
+        let current = PasteboardState(pb)
+        guard current != seen else { return }
+        seen = current
 
         // Check for copied file URLs first (Finder ⌘C).
         if isConcealedPasteboard(pb) {
@@ -565,7 +575,7 @@ final class PlatformTransfer {
                    let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                    let size = attrs[.size] as? Int64, size > 0 {
                     let token = UUID().uuidString
-                    let entry = DownloadEntry(url: url, name: url.lastPathComponent, size: size)
+                    let entry = DownloadEntry(url: url, name: url.lastPathComponent.precomposedStringWithCanonicalMapping, size: size)
                     exported.append((token: token, entry: entry))
                 }
             }
