@@ -107,7 +107,10 @@ static int set_active_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, 
         return -1;
     }
     int peer_changed = (!rtc->has_remote_addr || !sockaddr_eq_storage(&rtc->remote_addr, peer));
-    if (peer_changed) rtc->ice_active = rtc->ice_latest;
+    if (peer_changed) {
+        rtc->ice_active = rtc->ice_latest;
+        tailrtc_bwe_on_path_change(&rtc->bwe, (int64_t)tailrtc_now_us());
+    }
     rtc->remote_addr = *peer;
     rtc->remote_addr_len = peer_len;
     rtc->has_remote_addr = 1;
@@ -250,6 +253,9 @@ void tailrtc_fire_target_bitrate(tailrtc_t *rtc, uint32_t bitrate_bps)
     if (!rtc->config.on_target_bitrate ||
         atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
         return;
+    }
+    if (rtc->repeat_reserve && bitrate_bps > 1000000u) {
+        bitrate_bps = bitrate_bps > 2000000u ? bitrate_bps / 2u : 1000000u;
     }
     rtc->config.on_target_bitrate(rtc->config.user_data, bitrate_bps);
 }

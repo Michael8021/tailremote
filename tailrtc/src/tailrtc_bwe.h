@@ -129,6 +129,7 @@ typedef struct tailrtc_bwe_s {
 
     /* Relative one-way queuing delay tracker (2-bucket windowed min-OWD) */
     int has_owd;
+    int64_t path_since_us;
     int64_t last_owd_us;
     int64_t owd_win_cur_us;
     int64_t owd_win_prev_us;
@@ -178,6 +179,7 @@ typedef struct tailrtc_bwe_s {
 
 void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
 void tailrtc_bwe_forget_link(tailrtc_bwe_t *bwe);
+void tailrtc_bwe_on_path_change(tailrtc_bwe_t *bwe, int64_t now_us);
 void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
 void tailrtc_bwe_on_rtt(tailrtc_bwe_t *bwe, double rtt_ms, int64_t now_us);
 int tailrtc_bwe_on_initial_rtt(tailrtc_bwe_t *bwe, double rtt_ms, uint32_t *out_new_target_bps);

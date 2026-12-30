@@ -627,6 +627,13 @@ struct tailrtc_s {
     uint64_t last_congestion_us;
     int64_t standing_queue_since_us;
     double pacer_drain_bps;
+    uint64_t last_stray_loss_us; /* loss on a path that was not full */
+    unsigned stray_losses;
+    int repeat_reserve; /* the encoder leaves half of the target to repeats */
+    uint64_t repeat_due_us; /* 0 = nothing to repeat */
+    uint64_t repeat_refill_us;
+    double repeat_budget_bytes;
+    uint16_t repeat_next, repeat_end;
     uint64_t last_audio_send_us;
     tailrtc_bwe_t bwe;
     tailrtc_rtp_hist_entry_t rtp_history[TAILRTC_HISTORY_SLOTS];

@@ -448,6 +448,16 @@ static void link_run_finish(tailrtc_bwe_t *bwe)
     bwe->link_run_bytes = 0;
 }
 
+/* The delay of the old path says nothing about a queue on the new one. */
+void tailrtc_bwe_on_path_change(tailrtc_bwe_t *bwe, int64_t now_us)
+{
+    bwe->path_since_us = now_us;
+    bwe->has_owd = 0;
+    bwe->last_min_q_ms = 0.0;
+    bwe->qdelay_ms = 0.0;
+    tailrtc_bwe_forget_link(bwe);
+}
+
 void tailrtc_bwe_forget_link(tailrtc_bwe_t *bwe)
 {
     bwe->link_sample_count = 0;
@@ -673,7 +683,8 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
                     bwe->last_pkt_send_us = sent->send_time_us;
                     bwe->last_pkt_seq = seq;
                 }
-                if (!bwe->has_fb_max_send || sent->send_time_us >= bwe->fb_max_send_us) {
+                if ((!bwe->has_fb_max_send || sent->send_time_us >= bwe->fb_max_send_us) &&
+                    sent->send_time_us >= bwe->path_since_us) {
                     if (!has_fb_owd || owd_us < fb_min_owd_us) {
                         fb_min_owd_us = owd_us;
                     }

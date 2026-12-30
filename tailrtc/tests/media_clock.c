@@ -137,6 +137,75 @@ static void test_clean_lan_post_idr_pacer_debt_bound(void)
 
 /* A large frame leaves at link speed although the path was just called impaired,
  * and falls back to the slow rate when every packet stays late. */
+/* Frames go out twice only while a path that is not full loses packets. */
+static void test_repeats_after_loss(void)
+{
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc != NULL);
+    tailrtc_srtp_keys_t keys;
+    memset(&keys, 0x33, sizeof(keys));
+    keys.profile = TAILRTC_SRTP_AES128_CM_HMAC_SHA1_80;
+    keys.local_key_len = 30u;
+    keys.remote_key_len = 30u;
+    tailrtc_srtp_t *srtp = tailrtc_srtp_create(&keys);
+    CHECK(srtp != NULL);
+    struct sockaddr_in dst4;
+    memset(&dst4, 0, sizeof(dst4));
+    dst4.sin_family = AF_INET;
+    dst4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst4.sin_port = htons(tailrtc_local_port(rtc));
+    struct sockaddr_storage raw;
+    memset(&raw, 0, sizeof(raw));
+    memcpy(&raw, &dst4, sizeof(dst4));
+    CHECK(tailrtc_normalize_peer_addr(rtc, &raw, &rtc->remote_addr, &rtc->remote_addr_len) == 0);
+    rtc->has_remote_addr = 1;
+    rtc->offer.rtx_pt = 97u;
+    rtc->rtx_ssrc = 0x55667788u;
+    rtc->io_rtt_ms = 80.0;
+    rtc->bwe.min_rtt_ms = 80.0;
+    atomic_store(&rtc->srtp, srtp);
+    atomic_store(&rtc->connected, 1);
+    atomic_store(&rtc->video_enabled, 1);
+    tailrtc_rtp_sender_init(&rtc->rtp_sender, 0x11223344u, 96u, 1180u);
+
+    static uint8_t data[5000] = {0, 0, 0, 1, 0x41};
+    /* no loss, loss, loss on a full link, loss but no bitrate to spare, loss long ago */
+    for (int i = 0; i < 5; i++) {
+        uint64_t now = tailrtc_now_us();
+        rtc->last_stray_loss_us = i == 0 ? 0 : i == 4 ? now - 11000000ULL : now;
+        rtc->bwe.last_min_q_ms = i == 2 ? 60.0 : 0.0;
+        rtc->bwe.target_bps = i == 3 ? 300000u : 8000000u;
+        rtc->repeat_budget_bytes = i == 3 ? 0.0 : 65536.0;
+        rtc->pacer_tokens_bytes = 60000.0;
+        rtc->pacer_last_us = now;
+        uint64_t before = rtc->retransmitted_packets_sent;
+        tailrtc_video_frame_t vf;
+        memset(&vf, 0, sizeof(vf));
+        vf.codec = TAILRTC_CODEC_H264;
+        vf.data = data;
+        vf.len = sizeof(data);
+        vf.rtp_timestamp_90khz = 90000u + (unsigned)i * 1500u;
+        int packets = tailrtc_send_video_frame_ex(rtc, &vf);
+        CHECK(packets >= 5);
+        int result = tailrtc_drain_tx_slab(rtc);
+        CHECK(rtc->retransmitted_packets_sent == before); /* never right behind the first copy */
+        CHECK(result == (i == 1 || i == 3 ? 3 : 0));
+        if (rtc->repeat_due_us) rtc->repeat_due_us = tailrtc_now_us();
+        for (int n = 0; n < 50 && tailrtc_drain_tx_slab(rtc) == 3; n++) rtc->pacer_last_us -= 1000ULL;
+        CHECK(rtc->retransmitted_packets_sent - before == (i == 1 ? (uint64_t)packets : 0u));
+        CHECK(tailrtc_drain_tx_slab(rtc) == 0); /* and only once */
+    }
+
+    rtc->bwe.has_owd = 1;
+    rtc->bwe.last_min_q_ms = 40.0;
+    rtc->bwe.link_bps = 1e7;
+    tailrtc_bwe_on_path_change(&rtc->bwe, 5);
+    CHECK(!rtc->bwe.has_owd && rtc->bwe.last_min_q_ms == 0.0 && rtc->bwe.link_bps == 0.0);
+    tailrtc_destroy(rtc);
+}
+
 static void test_large_frame_after_wifi_stall(void)
 {
     tailrtc_config_t cfg;
@@ -208,6 +277,7 @@ static void test_large_frame_after_wifi_stall(void)
 
 void test_media_clock_contract(void)
 {
+    test_repeats_after_loss();
     test_large_frame_after_wifi_stall();
     test_clean_lan_post_idr_pacer_debt_bound();
 
