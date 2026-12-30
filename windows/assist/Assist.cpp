@@ -5,7 +5,9 @@
 #include "Host.h"
 #include "HostInternal.h"
 #include "SettingsStore.h"
+#include "Standing.h"
 #include "Tailnet.h"
+#include "updater/Updater.h"
 #include <roapi.h>
 #include <optional>
 #include <thread>
@@ -16,11 +18,14 @@
 
 namespace tv::assist {
 namespace {
-// The environment points a development build at a local relay, e.g. http://127.0.0.1:8790.
+// The environment can name a local relay for tests, e.g. http://127.0.0.1:8790. Not in a folder that only
+// administrators can write to: that exe may start with their rights without asking, and any program can
+// change the environment of the next one.
 std::optional<Endpoint> endpoint() {
     static const auto parsed = [] {
         char value[256]{};
-        const DWORD n = GetEnvironmentVariableA("TAILREMOTE_ASSIST_SERVER", value, ARRAYSIZE(value));
+        const DWORD n = runsAsStandingCopy() || updater::isInstalledBuild()
+            ? 0 : GetEnvironmentVariableA("TAILREMOTE_ASSIST_SERVER", value, ARRAYSIZE(value));
         return parseEndpoint(n > 0 && n < ARRAYSIZE(value) ? value : TV_ASSIST_SERVER);
     }();
     return parsed;

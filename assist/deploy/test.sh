@@ -73,6 +73,7 @@ expect "same relay keeps running" "$(systemctl show -p ExecMainStartTimestampMon
 sed -i 's/^\tflag.Parse()$/\tflag.Parse()\n\tos.Exit(1)/' assist/relay/main.go
 git commit -qam broken
 exe three
+echo 'package main; not in the commit' > assist/relay/stray.go
 if deploy update; then echo "A broken relay was accepted" >&2; exit 1; fi
 expect "exe after a broken update" "$(served)" two
 code

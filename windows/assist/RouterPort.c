@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -21,6 +22,7 @@ typedef int sock_t;
 #endif
 
 #define IO_TIMEOUT_MS 2000
+#define REPLY_TIMEOUT_S 5 /* For a reply that comes in small pieces. */
 #define MAX_REPLY (64u * 1024u)
 
 static int wait_sock(sock_t s, int for_write, int ms)
@@ -77,9 +79,14 @@ static int http(const char *ip, uint16_t port, const char *request, char *reply,
     set_blocking(s, 1);
     int up = connect(s, (struct sockaddr *)&to, sizeof(to)) == 0;
 #endif
+#if defined(SO_NOSIGPIPE)
+    const int on = 1; /* Otherwise a router that hangs up early ends the whole program. */
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+    const time_t until = time(NULL) + REPLY_TIMEOUT_S;
     if (up && send(s, request, (int)len, 0) == (int)len) {
         /* Until the router closes the connection, as asked, or falls silent. */
-        while (have + 1 < cap && wait_sock(s, 0, IO_TIMEOUT_MS)) {
+        while (have + 1 < cap && time(NULL) < until && wait_sock(s, 0, IO_TIMEOUT_MS)) {
             int n = (int)recv(s, reply + have, (int)(cap - 1 - have), 0);
             if (n <= 0) break;
             have += (size_t)n;
@@ -174,6 +181,28 @@ static int describe(tr_router_t *r, const char *location, char *reply)
     return -1;
 }
 
+static const char *next_line(const char *line)
+{
+    const char *end = strstr(line, "\r\n");
+    return end ? end + 2 : NULL;
+}
+
+/* Where the router describes itself, from its answer to a search. */
+static int find_location(const char *answer, char *out, size_t cap)
+{
+    for (const char *line = answer; line; line = next_line(line)) {
+        if (strncasecmp(line, "LOCATION:", 9) != 0) continue;
+        const char *url = line + 9;
+        while (*url == ' ') url++;
+        const size_t len = strcspn(url, "\r\n ");
+        if (len >= cap) return -1;
+        memcpy(out, url, len);
+        out[len] = 0;
+        return 0;
+    }
+    return -1;
+}
+
 int tr_router_find(const char *gateway_ip4, tr_router_t *out)
 {
     static const char *const kinds[] = { "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
@@ -214,20 +243,8 @@ int tr_router_find(const char *gateway_ip4, tr_router_t *out)
                 /* Any other device on the network could pose as the router. */
                 if (from.sin_addr.s_addr != router.sin_addr.s_addr) continue;
                 answer[n] = 0;
-                for (char *line = answer; line; line = strstr(line, "\r\n")) {
-                    if (line != answer) line += 2;
-                    if (strncasecmp(line, "LOCATION:", 9) != 0) continue;
-                    char *url = line + 9;
-                    while (*url == ' ') url++;
-                    char keep[300];
-                    size_t len = strcspn(url, "\r\n ");
-                    if (len < sizeof(keep)) {
-                        memcpy(keep, url, len);
-                        keep[len] = 0;
-                        found = describe(out, keep, reply);
-                    }
-                    break;
-                }
+                char location[300];
+                if (find_location(answer, location, sizeof(location)) == 0) found = describe(out, location, reply);
             }
         }
     }

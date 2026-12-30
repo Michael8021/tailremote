@@ -451,8 +451,8 @@ static bool openFromDesktop(const std::wstring &file, const std::wstring &args) 
 }
 
 static bool openFile(const std::wstring &file, const std::wstring &args) {
-    if (tv::vdd::isProcessElevated() && openFromDesktop(file, args))
-        return true;
+    if (tv::vdd::isProcessElevated())
+        return openFromDesktop(file, args);
     return (INT_PTR)ShellExecuteW(window, nullptr, file.c_str(), args.empty() ? nullptr : args.c_str(), nullptr,
                                   SW_SHOWNORMAL) > 32;
 }

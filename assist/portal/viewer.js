@@ -242,6 +242,11 @@
 
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
+    // This page is for one computer. Without this it would reconnect to the next one the helper opens.
+    if (typeof input === 'string' && input.startsWith('/')) {
+      init = { ...init, headers: new Headers(init?.headers) };
+      init.headers.set('X-Assist-Page', page);
+    }
     const response = await nativeFetch(input, init);
     if (!response.ok || !latest) return response;
     if (input === '/api/offer') {

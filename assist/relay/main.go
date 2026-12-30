@@ -36,6 +36,8 @@ const (
 
 // Everything the web client needs while assisting. Updates, settings, wake-up and
 // other device management stay out of reach.
+const pageHeader = "X-Assist-Page"
+
 var allowedAPI = []string{
 	"/api/status", "/api/offer", "/api/control-state", "/api/clipboard", "/api/drop-target",
 	"/api/files/", "/api/sessions/",
@@ -45,6 +47,15 @@ type viewer struct {
 	until  time.Time
 	agent  *agent
 	reason string
+}
+
+// agentFor is the computer a request is for. A login has one at a time, so a page left open from before says
+// which one it shows (see viewer.js): it must not go on with the next computer as if it were the same.
+func (v *viewer) agentFor(r *http.Request) *agent {
+	if page := r.Header.Get(pageHeader); page != "" && v.agent != nil && !v.agent.pages[page] {
+		return nil
+	}
+	return v.agent
 }
 
 type config struct {
@@ -97,6 +108,7 @@ func newServer(cfg config) (*server, error) {
 			p.Out.Host = hostAuthority
 			p.Out.Header.Del("X-Real-Ip")
 			p.Out.Header.Del("Referer")
+			p.Out.Header.Del(pageHeader)
 			p.Out.Header.Set("Cookie", "tr_direct="+a.token)
 			if p.Out.Method != http.MethodGet && p.Out.Method != http.MethodHead {
 				p.Out.Header.Set("Origin", "http://"+hostAuthority)
@@ -226,9 +238,13 @@ func (s *server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	s.hub.mu.Lock()
 	v := s.viewerLocked(r)
 	var target proxyTarget
-	active := v != nil && v.agent != nil && v.agent.state == stateActive
+	var a *agent
+	if v != nil {
+		a = v.agentFor(r)
+	}
+	active := a != nil && a.state == stateActive
 	if active {
-		target = proxyTarget{v.agent.token, v.agent.transport}
+		target = proxyTarget{a.token, a.transport}
 	}
 	s.hub.mu.Unlock()
 	switch {
@@ -316,8 +332,9 @@ func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
 	s.hub.mu.Lock()
 	out := map[string]any{"state": "login"}
 	if v := s.viewerLocked(r); v != nil {
+		a := v.agentFor(r)
 		// The desktop page asks all the time, so a login does not run out during a session.
-		if now := s.hub.now(); v.agent != nil && v.agent.state == stateActive && v.until.Sub(now) < viewerLifetime-time.Minute {
+		if now := s.hub.now(); a != nil && a.state == stateActive && v.until.Sub(now) < viewerLifetime-time.Minute {
 			v.until = now.Add(viewerLifetime)
 			if c, err := r.Cookie(cookieName); err == nil {
 				s.setCookie(w, c.Value)
@@ -327,7 +344,7 @@ func (s *server) serveState(w http.ResponseWriter, r *http.Request) {
 		if v.reason != "" {
 			out["reason"] = v.reason
 		}
-		if a := v.agent; a != nil {
+		if a != nil {
 			out["name"], out["state"] = a.name, "requested"
 			if a.state == stateActive {
 				out["state"] = "active"
@@ -392,6 +409,7 @@ func (s *server) connect(w http.ResponseWriter, r *http.Request, code string) {
 		s.hub.endLocked(v.agent, "")
 	}
 	delete(s.hub.codes, code)
+	a.code = "" // Another computer may be given it from now on.
 	a.state, a.since, a.viewer = stateRequested, s.hub.now(), v
 	v.agent, v.reason = a, ""
 	a.link.sendJSON(message{Type: "request"})

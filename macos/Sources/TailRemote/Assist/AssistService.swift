@@ -54,6 +54,8 @@ final class AssistService {
         DispatchQueue.main.async { MainActor.assumeIsolated { body(service) } }
     }
 
+    var sessionCount: Int { run?.host.media.sessionCount ?? 0 }
+
     func start() {
         guard let raw else { return }
         tr_assist_start(raw)
@@ -105,6 +107,7 @@ final class AssistService {
     private func startHost(_ id: UInt64, token: String) {
         guard let raw else { return }
         let host = HostController(displays: displays, assisting: true)
+        host.viewersElsewhere = otherSessions
         host.directConfig = DirectNetworkConfig(enabled: true, port: 0, token: token)
         host.media.openLink = { [weak self] in
             self?.raw.flatMap { tr_assist_link_open($0, id) }.map(AssistLink.init)

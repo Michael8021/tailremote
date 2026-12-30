@@ -90,9 +90,9 @@ upload() {
   # The pages, the relay and the apps belong together, so all of them come from the commit.
   git -C "$root" diff --quiet HEAD -- assist web || die "assist/ or web/ has changes that are not committed."
   mkdir -p "$work/stage/download"
-  git -C "$root" archive HEAD web assist/portal | tar -x -C "$work/stage"
-  mv "$work/stage/assist/portal" "$work/stage/portal"
-  rmdir "$work/stage/assist"
+  git -C "$root" archive HEAD web assist | tar -x -C "$work/stage"
+  mv "$work/stage/assist" "$work/source"
+  mv "$work/source/portal" "$work/stage/portal"
   fetch_apps
   # The apps ask for it to learn of a newer one.
   python3 - "$work/stage/download" "https://$DOMAIN/download" > "$work/stage/portal/latest.json" <<'EOF' || die "No version in the apps."
@@ -115,7 +115,7 @@ EOF
     *) die "The relay is not built for this kind of server." ;;
   esac
   # Without the commit in it, the same source gives the same file and needs no restart.
-  (cd "$root/assist" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$work/stage/relay" ./relay)
+  (cd "$work/source" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$work/stage/relay" ./relay)
   chmod -R u=rwX,go=rX "$work/stage"
   # Without this macOS adds files of its own.
   COPYFILE_DISABLE=1 tar --no-xattrs -C "$work/stage" -czf "$work/stage.tgz" relay web portal download

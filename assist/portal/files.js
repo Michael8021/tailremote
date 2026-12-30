@@ -173,11 +173,12 @@
         size,
         async *body() {
           let left = size;
-          for (let bytes = rest; left > 0; bytes = await stream.read()) {
+          for (let bytes = rest; left > 0;) {
             if (!bytes) throw new LinkLost();
             if (bytes.length > left) bytes = bytes.subarray(0, left);
             left -= bytes.length;
             if (bytes.length) yield bytes;
+            if (left > 0) bytes = await stream.read();
           }
         },
       };

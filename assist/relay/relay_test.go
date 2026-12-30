@@ -332,6 +332,61 @@ func TestClosingTheLastPageEndsTheSession(t *testing.T) {
 	}
 }
 
+// The page of the computer before must neither reach the next one nor think that it is still connected.
+func TestPageStaysWithItsComputer(t *testing.T) {
+	f := newFixture(t)
+	c, _, code := f.active()
+	ask := func(path, page string) (int, string) {
+		req, _ := http.NewRequest("GET", f.url+path, nil)
+		req.Header.Set(pageHeader, page)
+		res, err := c.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	open := func() string {
+		_, body, _ := c.do("GET", "/", nil, "")
+		_, rest, _ := strings.Cut(body, `"page":"`)
+		id, _, _ := strings.Cut(rest, `"`)
+		return id
+	}
+	old := open()
+	if s, _ := ask("/api/status", old); s != 200 {
+		t.Fatal(s)
+	}
+
+	next := f.host("")
+	second := next.expect(t, "code")
+	// The number of a used code may be given out again, and then belongs to that computer.
+	f.s.hub.mu.Lock()
+	f.s.hub.codes[code.Code] = f.s.hub.codes[second.Code]
+	f.s.hub.mu.Unlock()
+	if s, body := c.post("/assist/connect", map[string]string{"code": second.Code}); s != 200 {
+		t.Fatal(s, body)
+	}
+	f.s.hub.mu.Lock()
+	kept := f.s.hub.codes[code.Code] != nil
+	f.s.hub.mu.Unlock()
+	if !kept {
+		t.Fatal("ending the first session took the code of another computer")
+	}
+	next.expect(t, "request")
+	next.say(message{Type: "allow", Token: hostToken})
+	eventually(t, "active", func() bool { return c.state()["state"] == "active" })
+	if s, _ := ask("/api/status", old); s != 409 {
+		t.Fatal("the old page reached the next computer: ", s)
+	}
+	if _, body := ask("/assist/state", old); strings.Contains(body, "active") {
+		t.Fatal(body)
+	}
+	if s, _ := ask("/api/status", open()); s != 200 {
+		t.Fatal(s)
+	}
+}
+
 func TestLoginOutlastsTheSessionOnly(t *testing.T) {
 	f := newFixture(t)
 	now := time.Now()

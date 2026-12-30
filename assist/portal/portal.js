@@ -80,7 +80,7 @@ for (const [view, id] of [['login', 'totp'], ['connect', 'code']]) {
     input.disabled = false;
     input.value = '';
     draw(input);
-    if (error) show(view, error);
+    if (error && !(view === 'connect' && error === 'login')) show(view, error); // The login may have run out meanwhile.
     else await refresh();
   };
   draw(input);

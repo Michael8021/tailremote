@@ -43,6 +43,8 @@ final class HostController {
     var restoreTask: Task<Void, Never>?
     private var restoreTaskID: UInt64 = 0
     var displayRestoreDelay: Duration = .seconds(3)
+    /// Remote assistance and the normal host change the same displays.
+    var viewersElsewhere: @MainActor () -> Int = { 0 }
     lazy var media: MediaEngine = {
         let engine = MediaEngine()
         engine.onAllSessionsClosed = { [weak self] in
@@ -88,7 +90,8 @@ final class HostController {
             }
             if let previous { await previous.value }
             try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled, self.restoreTaskID == id, self.media.sessionCount == 0 else { return }
+            guard let self, !Task.isCancelled, self.restoreTaskID == id, self.media.sessionCount == 0,
+                  self.viewersElsewhere() == 0 else { return }
             await self.displays.restoreMatchedModes()
         }
     }

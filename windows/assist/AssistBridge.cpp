@@ -33,7 +33,7 @@ SOCKET connectToHost(uint16_t port) {
         if (setNonBlocking(sock)) {
             ::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
             WSAPOLLFD poll{sock, POLLWRNORM, 0};
-            if (WSAPoll(&poll, 1, 1000) == 1 && !(poll.revents & (POLLERR | POLLHUP)) && setNonBlocking(sock, false)) return sock;
+            if (WSAPoll(&poll, 1, 1000) == 1 && poll.revents == POLLWRNORM && setNonBlocking(sock, false)) return sock;
         }
         closesocket(sock);
     }

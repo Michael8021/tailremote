@@ -229,16 +229,21 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: e2e-encrypted
-      - name: End to end
+      - name: Decrypt
         shell: bash
         env:
           PACKAGE_KEY: ${{ secrets.ASSIST_PACKAGE_KEY }}
-          MODE: ${{ matrix.mode }}
         run: |
           # Not into the checkout: to Windows the pages in "Web" would be the same folder as "web".
           kit=$(cygpath -u "$RUNNER_TEMP")/kit
           mkdir "$kit" "$kit/single"
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PACKAGE_KEY -in e2e.enc | tar -xf - -C "$kit"
+      - name: End to end
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          kit=$(cygpath -u "$RUNNER_TEMP")/kit
           (cd assist/e2e && npm install --no-audit --no-fund)
           # Alone in a folder and renamed by the browser, as people will run it.
           if [ "$MODE" = --zh ]; then mv "$kit/zh.exe" "$kit/single/TailRemote (1).exe"; mv "$kit/Web" "$kit/single/"; else mv "$kit/en.exe" "$kit/single/TailRemote (1).exe"; fi

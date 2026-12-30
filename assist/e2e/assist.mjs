@@ -397,6 +397,7 @@ try {
       return { fps: Math.round(late.length / 10), p50: at(0.5), p90: at(0.9), p99: at(0.99) };
     }, zero - began);
     console.log(JSON.stringify({ latency }));
+    assert(latency.fps >= 30, `only ${latency.fps} frames a second`);
     if (opt['max-latency']) assert(latency.p50 <= Number(opt['max-latency']), `median latency ${latency.p50} ms, limit ${opt['max-latency']}`);
   }
   if (!opt['max-latency']) {
@@ -420,7 +421,9 @@ try {
     const switchMs = Date.now() - open;
     await page.waitForTimeout(35000); // Longer than the consent check: the old path must not be needed any more.
     assert(await pathShown() === 'direct', 'did not stay on the direct path');
-    console.log(JSON.stringify({ failedSearchGapMs, switchMs, switchGapMs: await gap(), attempts: attempts.length }));
+    const switchGapMs = await gap();
+    console.log(JSON.stringify({ failedSearchGapMs, switchMs, switchGapMs, attempts: attempts.length }));
+    assert(Math.max(failedSearchGapMs, switchGapMs) < 1000, 'the picture stopped');
     assert(!attempts.some((a) => a.relay), 'a search used the relay');
     assert(await page.evaluate(() => window.__pcs.length) === 1, 'the session was rebuilt');
     // Every round on the relay left a note, and so did leaving it. They come once asked for, not before.

@@ -140,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         server = Self.makeServer(for: host, port: serverPort, localKeyURL: localKeyURL)
+        host.viewersElsewhere = { [weak self] in self?.assist?.sessionCount ?? 0 }
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
             Task {

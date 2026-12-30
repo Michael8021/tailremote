@@ -30,7 +30,7 @@
 | `assist/deploy` | 装新服务器、更新、回退；真实地址只写在仓库外的配置里 |
 | `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端；`latency` 测画面延迟 |
 
-其余是对上游文件的小改动，用 `git diff --stat --diff-filter=M main assist` 看清单。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
+其余是对上游文件的小改动，用 `git diff --stat --diff-filter=M main assist` 看清单。`web/` 也有几处小改动（浮窗显示走中转的原因、按键被拦时的提示和翻译），清单加 `-- web`。
 
 ## 分支和部署
 
@@ -67,6 +67,7 @@
 - 协助网页谁都能打开，登录前只放产品名、输入框和下载链接，不显示电脑名、在线状态之类的信息。风格是简洁、靠左、跟随系统深浅色，输满 6 位自动提交；用户否决过黑底居中卡片那种模板样子。
 - 发给对方的链接是 `/get`：自动开始下载，同时照着步骤画出要点哪里。图是 `get.html` 里用 HTML 画的，文字和位置照抄主界面，改了主界面（标签名、按钮名、布局）要一起改，拿 CI 的 `zh-*.png` 截图对照。UAC 在打开 exe 时弹（普通账户在点“获取连接码”时弹），按钮是“是”，不是“允许”；没签名所以还要讲 SmartScreen 的两步。`/download` 仍是文件本身。
 - 断开感知：relay 给每个打开的桌面页编号，`viewer.js` 在 `pagehide` 时上报，最后一页关掉就立即结束会话。刷新不算离开，因为浏览器拿到新页面后才卸载旧页面。网页崩溃或断网没有上报时，由 host 在 60 秒没有会话后结束。不要再加长保留时间，用户明确不要。
+- 一次登录同时只能连一台电脑，但旧标签页还开着。`viewer.js` 给每个请求带上自己的页面编号（`X-Assist-Page`），relay 发现它不属于当前这次协助就拒绝，否则旧页面会自动重连到下一台电脑，看着像甲，操作的是乙。没有这个头的请求（网页自己的下载链接、改走中转的上传）照常放行。
 - 连上时主界面只浮到最前一次，不抢焦点，也不闪。以前用 `FLASHW_TIMERNOFG`，对方不点窗口就会让窗口和任务栏图标一直闪，用户嫌烦，已去掉。
 - relay 仍保留 `deny` 和等待超时，是为了兼容已经发出去的旧版。
 - 对方用的是完整的 TailRemote，会有它的默认行为：没装 Tailscale 时局域网直连默认开启。开机自启：安装版默认开，单 exe 默认关（用户决定）。已经设过的电脑不变。
@@ -78,6 +79,7 @@
 - Actions 的 `macos` 任务显示 `cancelled`、没有任何步骤，是 GitHub 当时没有空闲的 Mac 机器，重跑即可。
 
 - 域名不进源码（仓库公开）。编译时由 `TAILREMOTE_ASSIST_SERVER` 注入，Actions 里是 Secret `ASSIST_SERVER`；为空则不显示协助标签。
+- 测试用同名环境变量把程序指向本机 relay。安装版和 `Program Files` 里的自启副本不认它：它们可能不经询问就有管理员权限，而环境变量谁都能改。下载文件夹里的单 exe 仍然认，因为能改环境变量的程序也能直接换掉它。
 - 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包和单 exe 用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
 - 提交用 GitHub noreply 邮箱。新克隆后先 `git config user.email <noreply 地址>`，推送前用 `git log --format=%ae main..` 核对。推错后强推覆盖不算删除：旧提交仍能按编号打开，只有 GitHub 客服能清掉。
 - GitHub 会因用量暂停 fork 的 Actions（2026-12-29 遇到）：推送后没有任务，手动触发报 422 “Actions has been disabled”，而设置接口仍显示已启用。要由仓库主人在网页的 Actions 标签里重新启用，再手动触发一次。所以攒一组改动再推，不要每改一处就推。
