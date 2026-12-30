@@ -524,4 +524,6 @@ try {
   await browser?.close();
   if (windows) try { ui('close'); } catch {}
   for (const child of children) child.kill();
+  await Promise.race([Promise.all(children.map((c) => c.exited)), new Promise((r) => setTimeout(r, 3000).unref())]);
+  try { rmSync(temp, { recursive: true, force: true }); } catch {} // Windows keeps the files of a program that still runs.
 }
