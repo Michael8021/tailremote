@@ -377,7 +377,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(hevc ? std::min(7200, fps_ * 240) : fps_ * 4));
+    // A viewer that needs a keyframe asks for one. Those that come on their own hold up the line.
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(std::min(7200, fps_ * 240)));
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
 
     ComPtr<IMFMediaType> outType;

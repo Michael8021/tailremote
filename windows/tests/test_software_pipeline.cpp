@@ -254,6 +254,26 @@ static void testOddDimensionsSoftwarePipeline() {
     CHECK(collector.packets[0].nals.hasIdr);
 }
 
+static void testNoKeyframeWithoutRequest() {
+    constexpr int kWidth = 320, kHeight = 180, kFps = 30, kStride = kWidth * 4;
+    std::string impl, err;
+    auto enc = selectSoftwareEncoder(kWidth, kHeight, VideoCodec::H264, kFps, 1000000, impl, {}, &err, H264Profile::Baseline);
+    CHECK(enc != nullptr);
+    std::vector<uint8_t> bgra(static_cast<size_t>(kStride) * kHeight), nv12(static_cast<size_t>(kWidth * kHeight * 3 / 2));
+    PacketCollector collector(*enc, VideoCodec::H264);
+    for (int i = 0; i < kFps * 10; ++i) {
+        fillPatternBgra(bgra.data(), kStride, kWidth, kHeight, i);
+        bgraToNv12Bt709(bgra.data(), kStride, kWidth, kHeight, nv12.data());
+        CHECK(enc->encodeNv12(nv12.data(), static_cast<int64_t>(i) * 3000, i == 0, &err));
+    }
+    CHECK(enc->waitPending(500));
+    collector.detach();
+    int keys = 0;
+    for (const auto& packet : collector.packets) keys += packet.key;
+    CHECK(collector.packets.size() > static_cast<size_t>(kFps * 9));
+    CHECK(keys == 1);
+}
+
 static void testNv12EncoderSelectionAndEncode() {
     constexpr int kWidth = 640;
     constexpr int kHeight = 360;
@@ -396,6 +416,7 @@ int main() {
 
     testGdiSoftwarePipelineEncode();
     testOddDimensionsSoftwarePipeline();
+    testNoKeyframeWithoutRequest();
     testNv12EncoderSelectionAndEncode();
 
     if (SUCCEEDED(comHr)) CoUninitialize();
