@@ -2,11 +2,14 @@
 
 ## 目标
 
-在 TailRemote 上加临时远程协助：对方报连接码，我在网页输入即可控制。原有功能不变，改动尽量独立，方便 rebase 上游。
+在 TailRemote 上加临时远程协助：对方报连接码，我在网页输入即可控制。原有功能不变，改动尽量独立，方便合并上游。
+
+本仓库公开，这份文档也是。不写域名、IP、邮箱、个人网络和所在地，这些放在仓库外的私有运维目录。
 
 ## 从哪里看起
 
 - 改代码：先看下面的结构，再看“坑”里对应的一节。
+- 觉得卡、延迟高：看“画面延迟”，先看试过什么，别重做。
 - 上游出新版、换服务器：看“分支和部署”。
 - 发布：推送，等 Actions 全绿，`deploy.sh <配置> update`，真机测一遍。
 
@@ -23,19 +26,21 @@
 | `windows/assist/RouterPort.c`、`AssistRouter.cpp` | 请对方家里的路由器临时开端口（UPnP） |
 | `tailrtc/src/ice_srflx.c` | 用媒体 socket 查询公网地址，会话中也能重查 |
 | `assist/deploy` | 装新服务器、更新、回退；真实地址只写在仓库外的配置里 |
-| `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端 |
+| `assist/e2e`、`assist/devhost` | 端到端测试；devhost 用真实引擎冒充 Windows 端；`latency` 测画面延迟 |
 
 其余是对上游文件的小改动，用 `git diff --stat --diff-filter=M main assist` 看清单。`web/` 只改了两行（`overlay.js`、`panel-stream.js`），让浮窗能在 Peer relay 后面显示原因。
 
 ## 分支和部署
 
-`main` 只跟 `upstream/main` 快进，功能在 `assist`。更新：`git fetch upstream`，快进 `main`，再 `git rebase main`。上游自动关闭外部 PR，不要向它提交。
+`main` 只跟 `upstream/main` 快进，功能在 `assist`。上游自动关闭外部 PR，不要向它提交。
+
+`upstream.yml` 每天在 GitHub 上查上游有没有新版，有就让任务失败（会发邮件），日志里写明能否直接合并、哪些文件冲突。`assist` 是默认分支时它才会定时运行。
 
 ### 升级到上游新版本
 
-1. 按上面 rebase。冲突多半在 `tailrtc/src/sctp*.c/h`、`Session.cpp` 和 `panel/*`。把现在的改动套到 v2.5.0 上试过，冲突 3 个文件，都在 SCTP；套到 v2.4.0 上冲突 13 个。越早跟越省事，不要攒几个大版本。
+1. `git fetch upstream`，快进 `main`，在 `assist` 上 `git merge main`。不用 rebase：提交已有几十个，同一处冲突要重复解很多次。冲突多半在 `tailrtc/src/sctp*.c/h`、`Session.cpp` 和 `panel/*`。把现在的改动套到 v2.5.0 上试过，冲突 3 个文件，都在 SCTP；套到 v2.4.0 上冲突 13 个。越早跟越省事，不要攒几个大版本。
 2. 解冲突时保留“坑”里写了原因的改动，尤其是停用官方更新源。上游网页加了内联脚本或外部资源时改 `serveWeb`。
-3. 推 `assist`，Actions 全绿才算好。版本号自动取自 `CHANGELOG.md`。
+3. 推 `assist`，Actions 全绿才算好，先看 `nat` 任务里的两步 Latency。版本号自动取自 `CHANGELOG.md`。
 4. `assist/deploy/deploy.sh <配置> update`。
 5. 真机连一次，看直连、传文件和结束。
 
@@ -68,8 +73,12 @@
 
 - 域名不进源码（仓库公开）。编译时由 `TAILREMOTE_ASSIST_SERVER` 注入，Actions 里是 Secret `ASSIST_SERVER`；为空则不显示协助标签。
 - 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包和单 exe 用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
-- 提交用 GitHub noreply 邮箱，不要把真实邮箱推到公开仓库。全局 git 设置是真实邮箱，2026-12-29 因此推错过 10 个提交。新克隆后先 `git config user.email <noreply 地址>`，推送前用 `git log --format=%ae main..` 核对。
-- 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，rebase 时保留。
+- 提交用 GitHub noreply 邮箱。新克隆后先 `git config user.email <noreply 地址>`，推送前用 `git log --format=%ae main..` 核对。推错后强推覆盖不算删除：旧提交仍能按编号打开，只有 GitHub 客服能清掉。
+- 只推 `assist` 和 `main`，不要用 `git push --mirror`：编辑器会在本地 `refs/` 下存检查点，里面有域名写进源码时的旧内容。
+- 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，合并时保留。Mac 的在 `Updater.swift`。
+- Mac 版：先 `tailrtc/scripts/build_mbedtls_min.sh`，再 `macos/build.sh --release`。
+  - 给 `tailrtc/src` 加 C 文件时，要在 `macos/Sources/CTailRTC` 加对应的 `rtc_*.c`，否则只有 Mac 链接失败。Actions 的 `macos` 任务会查出来。
+  - 临时签名每次换版本都要重新授权屏幕录制和辅助功能，所以用固定的自签名证书：`SIGN_IDENTITY=<证书指纹> SIGN_KEYCHAIN=<钥匙串>`。它放在单独的钥匙串里，不需要登录密码，也不用设为受信任。证书丢了就要重新授权一次。
 - 单 exe 由 `windows/portable.ps1` 把发布 ZIP 里压缩过的网页和许可证写进 exe 资源，`Server::embedded` 读取。浏览器可能把它存成 `TailRemote (1).exe`，所以重新启动自己要用 `executablePath()`，不能写死文件名。
 - 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
 
@@ -111,6 +120,52 @@
 - 原版的连接路径指标来自 Tailscale，协助会话里是空的。`viewer.js` 按实际候选类型填 `networkPath`：中转为 `peer-relay`，直连为 `direct`（浮窗只在中转时显示，设置面板两种都显示）。
 - 六位码协助浮窗里的 Peer relay 指 WebRTC TURN。排查时看浏览器选中的 ICE 地址对和局域网候选的收发记录。代理分流的 DIRECT 只决定出站路径，Tailscale 的 ping 和 DERP 状态也不能证明协助媒体走哪条路。
 
+### 画面延迟
+
+引擎各平台共用，直连和中转也共用，所以改一处到处生效。网页由被控端提供，更新被控端就够，控制端用浏览器时不用装东西。
+
+**原因和现在的做法**
+
+- 显示排队：每个视频包都带“最多攒多久”（playout delay）。官方填 20–350 ms 求稳，但只要上限不是 0，Chrome 就会排队，一次停顿后队列一直不空。现在固定 0/0（`tailrtc_update_playout_delay`）。代价是 100–300 ms 的长停顿会直接看到，以前被延迟盖住了。
+- 大帧发得慢：官方在一次停顿后的 3 秒内只按目标码率的 1.4–1.75 倍发，234 KB 的帧要 280 ms。现在按测到的线速（`link_bps`）在 20 ms 内发完，真机拖动最慢 26 ms。只在丢包，或每个包都持续晚到时才慢发。
+- Mac 的 H.265 在“开始动”和“停下”时各重建一次编码器，每次多一个约 1 MB 的关键帧。现在直接改运行中编码器的 `PrioritizeEncodingSpeedOverQuality`，停下时码率提到目标的 4 倍（不超过上限）补清晰度。Windows 没有这个问题。
+
+**效果**（真实引擎到真实 Chromium，从发出到显示的中位，ms）
+
+| 直连 | 官方 | 现在 | | 中转，单程 20 ms | 官方 | 现在 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 局域网 | 23 | 5 | | 带宽充足 | 35–51 | 22–23 |
+| Wi-Fi 停顿 | 61 | 12 | | 4 Mbps | 63–69 | 38–42 |
+| 严重停顿 | 104 | 12 | | 丢包 1% | 40–75 | 23–24 |
+| 跨地区 | 60 | 43 | | | | |
+| 丢包 1% | 144 | 49 | | | | |
+| 慢线路 | 33 | 23 | | | | |
+
+中转一列是三种走法的范围：TURN UDP、画面端走 TCP、被控端走 WebSocket。
+
+**试过，没用或更差**
+
+| 做法 | 结果 |
+| --- | --- |
+| 改 `jitterBufferTarget`、按最小往返时间调缓冲、音画拆成两个流、关声音 | 不是根因，改完没有稳定的好处 |
+| 用 `bw_state` 判断拥堵 | 它把 Wi-Fi 停顿也算拥堵，一停就慢发。改看每次反馈里最不晚的那个包，加上丢包；流量很小时不算 |
+| 用停顿后放出来的包测线速 | 测得过快，慢线路丢包从 1.5% 升到 21%。只用没被扣住的包，没测到之前不提速 |
+| 给中转的 TCP 加 `TCP_NOTSENT_LOWAT` | 2 Mbps 跑 3 Mbps 的画面仍约 210 ms，没有差别，瓶颈在线路 |
+| 换传输通道来躲尖刺 | 没用。同一台电脑上 UU 也同时停顿，包是在 Wi-Fi 那一跳被扣住后一次放出的 |
+
+**软件去不掉的**
+
+- 中转的距离：两端离 VPS 远时，每一帧都要绕过去。只能靠转直连，或把中转放近（`deploy.sh install` 再改 DNS）。
+- 引擎没有前向纠错，丢包靠重传，至少多等一个往返。
+
+**排查顺序**
+
+1. 分段测：被控端到路由器、控制端到它的网关、两端之间，各每 20 ms 发一个包，看 p99，不要只看平均。延迟像 98、79、58、39、20 这样递减，就是包被扣住后一次放出，多半是 Wi-Fi。
+2. 对比其他软件时分开连，否则会互相抢同一个 Wi-Fi。
+3. 最后才怀疑编码。
+
+### 传文件和引擎
+
 ### 传文件和引擎
 
 - 文件直传：直连时 `files.js` 接管网页的上传请求和下载链接，经画面那条连接里名为 `files` 的 DataChannel 传，host 再转给自己的本机 HTTP 服务，所以文件名、目录、权限逻辑和原来完全一样，host 只接受上传和下载这两种请求。走中转、旧版 exe、或直传中途断掉时，自动改走 VPS。内容已全部发出但没等到确认时报错，不重传，避免出现两份。超过 1 GB 的下载走 VPS，因为要先在浏览器里拼好。
@@ -142,6 +197,10 @@
 ### 测试
 
 - 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、proxied（到 relay 不换端口、到别处换）、counting（按顺序换端口）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
+- 延迟有两套测试，中位超限就失败，CI 每次都跑：`latency/latency.mjs` 模拟 6 种直连网络；`LATENCY=1 nat.sh …` 测 3 种中转走法各 3 种线路。
+- 量延迟要用单调时钟。系统时间会被校时拨动（虚拟机里见过 0.3–1.3 秒），看起来像一段固定不散的延迟。macOS 上 Node 的 `hrtime` 对应 `CLOCK_MONOTONIC_RAW`，不是 `CLOCK_MONOTONIC`。
+- `tc netem` 要先用 `ethtool` 关掉 tso/gso/gro，否则合并的大包会绕过限速和队列。
+- 测试视频是固定码率，测不出引擎在带宽不够时降码率的效果。
 - Windows 不分大小写：测试用的 `Web` 不能解到仓库目录里，会和 `web` 合成一个。
 - Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
@@ -151,18 +210,33 @@
 
 ```sh
 (cd assist && go test -race ./...)
+node --test tests/*.test.mjs
 node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only | --find-direct | --no-udp]
+node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 ```
 
-`.github/workflows/assist.yml` 编译 Windows 版，再在五台机器上同时用真实程序跑同一套端到端测试：程序用固定端口，一台机器只能跑一种，exe 加密后在任务之间传递。`panel.ps1` 通过 UI Automation 点主界面，并上传界面截图。
+各程序怎么编译见 `assist.yml` 的 `nat` 任务。`.github/workflows/assist.yml` 编译 Windows 版，再在五台机器上同时用真实程序跑同一套端到端测试：程序用固定端口，一台机器只能跑一种，exe 加密后在任务之间传递。`panel.ps1` 通过 UI Automation 点主界面，并上传界面截图。
 
 真机测试的两端脚本含真实地址，放在服务器自己的私有运维目录 `assist/live-test`，约 2 分钟跑完一轮。
 
 ## 状态（2026-12-29）
 
-- 已上线，用户从公司网络连接并传过文件，也在清空过的 Windows 上从第一次打开测到远程控制，确认没问题。真机（RX 5700）验证过：出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
-- 真机实测（同城直连）：传文件约 10 MB/s，走 VPS 是 2.8 MB/s；下载 200 MB 时画面没有一次卡顿，延迟只多 10 ms，被控端 CPU 约占一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
-- 动态密码、新网页、下载图解、代理提示、去掉闪烁：已上线，公网上验证过登录和下载，还没有和真实 Windows 连过。还在用长密码的旧服务器，要先放好 `login.key`、把 systemd 里的 `-password-file` 改成 `-login-key-file`，再 `update`；退回长密码版本时参数也要改回去，否则起不来。
-- 没测过：`deploy.sh install` 用真实域名签证书。
-- 原因未查明：真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
+**已上线**
+
+- 远程协助：在清空过的 Windows 上从第一次打开测到远程控制。真机（RX 5700）验证过出码、键鼠、直连、中转切直连、路由器开端口和关闭、传文件、关网页即断、UAC 没人理时约 2 分钟后照样出码。
+- 真机直连实测：传文件约 10 MB/s，走 VPS 2.8 MB/s；下载 200 MB 时画面没有卡顿，延迟只多 10 ms；被控端 CPU 约一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
+- 动态密码、新网页、下载图解、代理提示、去掉闪烁：公网上验证过登录和下载，还没有和真实 Windows 连过。还在用长密码的旧服务器，要先放好 `login.key`、把 systemd 里的 `-password-file` 改成 `-login-key-file`，再 `update`；退回长密码版本时参数也要改回去，否则起不来。
+
+**做完未上线**
+
+- 低延迟改动（见“画面延迟”）。Mac 的 Swift 测试和 Windows 编译要等 Actions。
+
+**待做**
+
+- Mac 也能用连接码被控制，做在主界面里（用户已定）。
+
+**没测过、没查明**
+
+- `deploy.sh install` 用真实域名签证书。
+- 真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
 - 没买代码签名证书（用户决定），所以下载后双击会有 SmartScreen 提示。
