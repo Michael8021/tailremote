@@ -211,7 +211,7 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
 
     const std::string baseKey = archKeyBase();
     const std::string setupKey = baseKey + "-setup";
-    const bool installed = isInstalledBuild();
+    const bool installed = !isSingleExe() && isInstalledBuild();
 
     JsonVal plat;
     bool chosenSetup = false;
@@ -486,6 +486,7 @@ bool RemoteManager::installAvailable(bool relaunchPanel,
     RemoteSnapshot pending;
     {
         std::lock_guard lock(impl_->mutex);
+        if (impl_->disabled) return false;
         if (impl_->installPending || impl_->state.phase == RemotePhase::Downloading ||
             impl_->state.phase == RemotePhase::Verifying ||
             impl_->state.phase == RemotePhase::Installing) {

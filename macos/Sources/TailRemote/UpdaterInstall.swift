@@ -249,18 +249,16 @@ extension AppUpdater {
             }
         }
         // Fork: signed with a certificate of our own, there is no team. Another signature would also cost the
-        // app its permissions.
-        if let requirement = designatedRequirement(of: installedApp.bundleURL), requirement.contains("certificate") {
-            let match = Process()
-            match.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            match.arguments = ["--verify", "-R", "=\(requirement)", newApp.path]
-            try match.run()
-            match.waitUntilExit()
-            guard match.terminationStatus == 0 else {
-                throw NSError(domain: "TailRemoteUpdater", code: 8, userInfo: [
-                    NSLocalizedDescriptionKey: "Update signature does not match the installed app."
-                ])
-            }
+        // app its permissions. A build that is not signed with a certificate cannot tell, so it is not updated.
+        let match = Process()
+        match.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        match.arguments = ["--verify", "-R", "=\(designatedRequirement(of: installedApp.bundleURL) ?? "never")", newApp.path]
+        try match.run()
+        match.waitUntilExit()
+        guard match.terminationStatus == 0 else {
+            throw NSError(domain: "TailRemoteUpdater", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "Update signature does not match the installed app."
+            ])
         }
         return newApp
     }

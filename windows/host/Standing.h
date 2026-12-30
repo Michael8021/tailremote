@@ -14,8 +14,8 @@ uint64_t fileVersion(const std::wstring& path);
 bool isSingleExe(const std::wstring& path);
 // Puts this exe in the place of another one, which may still be ending.
 bool replaceExe(const std::wstring& target);
-// A browser saves a new download next to the old one, as "TailRemote (1).exe". Deletes the older ones there
-// and takes the plain name. Returns the exe to start instead of this one, if it was renamed.
+// A browser saves a new download next to the old one, as "TailRemote (1).exe". Deletes those there that
+// are not newer and takes the plain name. Returns the exe to start instead of this one, if it was renamed.
 std::wstring replaceOlderDownloads();
 // Puts this exe there, unless the one there is as new.
 bool placeStandingCopy();

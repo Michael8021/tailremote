@@ -18,8 +18,9 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
 ' "$T/zip"
 
 # What it needs to be of an exe: a version. The first line says which one it is.
-echo setup > "$T/setup"
-exe() { printf '%s\n\xbd\x04\xef\xfe\0\0\1\0\5\0\2\0\x4f\0\1\0' "$1" > "$T/exe"; }
+app() { printf '%s\n\xbd\x04\xef\xfe\0\0\1\0\5\0\2\0\x4f\0\1\0' "$1"; }
+exe() { app "$1" > "$T/exe"; }
+app setup > "$T/setup"
 deploy() { assist/deploy/deploy.sh "$T/env" "$@"; }
 served() { curl -fsS --resolve "assist.test:443:$IP" "https://assist.test/${1:-download}" | head -1 | tr -d "\0"; }
 login() {

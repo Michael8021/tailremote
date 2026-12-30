@@ -597,7 +597,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 rtc.ensureHevcSupported();
                 if (SUCCEEDED(hrCom)) CoUninitialize();
             }
-            if (!test && (ticks == 50 || ticks % 108000 == 0)) {
+            if (!test && (ticks == 50 || ticks % 18000 == 0)) {
                 updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion());
             }
             if (hasSessions && ticks % 2 == 0) {

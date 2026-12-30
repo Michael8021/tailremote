@@ -117,7 +117,7 @@ final class AppUpdater {
     func startAutomaticChecks() {
         guard periodicTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))
+        timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(60 * 60), leeway: .seconds(60))
         timer.setEventHandler { [weak self] in
             self?.checkForUpdates(manual: false)
         }

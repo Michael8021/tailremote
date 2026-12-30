@@ -152,7 +152,8 @@ final class UpdaterMenuTests: XCTestCase {
         packageType: String = InstalledAppBundle.expectedPackageType,
         executableName: String = "TailRemote",
         actualExecutableName: String? = nil,
-        adHocSign: Bool = false
+        adHocSign: Bool = false,
+        requirement: String? = "identifier \"\(InstalledAppBundle.expectedBundleIdentifier)\""
     ) throws -> URL {
         let fm = FileManager.default
         let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
@@ -176,7 +177,8 @@ final class UpdaterMenuTests: XCTestCase {
             try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: execURL)
             let sign = Process()
             sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-            sign.arguments = ["--force", "--deep", "--sign", "-", appURL.path]
+            sign.arguments = ["--force", "--deep", "--sign", "-"] +
+                (requirement.map { ["-r=designated => \($0)"] } ?? []) + [appURL.path]
             try sign.run()
             sign.waitUntilExit()
             XCTAssertEqual(sign.terminationStatus, 0, "Expected ad-hoc codesign to succeed")

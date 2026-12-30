@@ -45,12 +45,13 @@ inline SOCKET openSocket(int type, int protocol) {
     return s;
 }
 
-inline bool setNonBlocking(SOCKET s) {
+inline bool setNonBlocking(SOCKET s, bool on = true) {
 #ifdef _WIN32
-    u_long on = 1;
-    return ioctlsocket(s, FIONBIO, &on) == 0;
+    u_long value = on;
+    return ioctlsocket(s, FIONBIO, &value) == 0;
 #else
-    return fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK) == 0;
+    const int flags = fcntl(s, F_GETFL);
+    return fcntl(s, F_SETFL, on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0;
 #endif
 }
 

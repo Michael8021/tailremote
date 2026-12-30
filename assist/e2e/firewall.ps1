@@ -148,7 +148,7 @@ try {
         @{ platforms = @{ 'windows-x64' = Get-Entry download $Hash; 'windows-x64-setup' = Get-Entry setup (Get-FileHash -LiteralPath $Setup).Hash } } |
             ConvertTo-Json -Depth 5 | Set-Content "$site\latest.json"
     }
-    $server = Start-Process python -ArgumentList '-m', 'http.server', '18080', '--bind', '127.0.0.1', '--directory', "`"$site`"" -PassThru
+    $server = Start-Process python -ArgumentList '-m', 'http.server', '18080', '--bind', '127.0.0.1', '--directory', "`"$site`"" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\site.log"
     function Update-App {
         Press FooterVersion
         Wait-For 'the question whether to update' { [Assist.Window]::FindWindowW('#32770', 'TailRemote') -ne [IntPtr]::Zero }
@@ -160,7 +160,8 @@ try {
         Start-Process -FilePath $plain
         [void](Wait-Window 'TailRemote.NativePanel' $plain)
         Update-App
-        Start-Sleep 5
+        Wait-For 'the wrong download' { Select-String -LiteralPath "$env:RUNNER_TEMP\site.log" -SimpleMatch 'GET /download' -Quiet }
+        Wait-For 'the wrong download to be thrown away' { !(Get-ChildItem "$env:windir\Temp" -Filter 'TailRemoteUpdate*') }
         if (Test-Same $plain $target) { throw 'It installed something that is not what the server announced' }
         Stop-App $plain
         Set-Latest (Get-FileHash -LiteralPath $target).Hash

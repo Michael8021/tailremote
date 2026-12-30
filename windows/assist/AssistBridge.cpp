@@ -19,6 +19,26 @@ uint32_t readU32(const char* p) {
 void appendU32(std::string& out, uint32_t v) {
     for (int shift = 24; shift >= 0; shift -= 8) out.push_back(char(uint8_t(v >> shift)));
 }
+
+// Windows sometimes loses a connection from a program to itself before it is made, and goes on trying with
+// the same socket for 20 seconds. It normally takes less than a millisecond, and a new socket gets through.
+SOCKET connectToHost(uint16_t port) {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    for (int i = 0; port != 0 && i < 5; ++i) {
+        const SOCKET sock = openSocket(SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) break;
+        if (setNonBlocking(sock)) {
+            ::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+            WSAPOLLFD poll{sock, POLLWRNORM, 0};
+            if (WSAPoll(&poll, 1, 1000) == 1 && !(poll.revents & (POLLERR | POLLHUP)) && setNonBlocking(sock, false)) return sock;
+        }
+        closesocket(sock);
+    }
+    return INVALID_SOCKET;
+}
 } // namespace
 
 struct Bridge::Stream {
@@ -105,16 +125,11 @@ bool Bridge::openStream(uint32_t id, std::string_view asked) {
 bool Bridge::connect(Stream& stream) {
     std::string head;
     if (head_ && !head_(stream.asked, head)) return false;
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port_);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    const SOCKET sock = port_ == 0 ? INVALID_SOCKET : openSocket(SOCK_STREAM, IPPROTO_TCP);
+    const SOCKET sock = connectToHost(port_);
     if (sock == INVALID_SOCKET) return false;
     const int noDelay = 1;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
-    bool ok = ::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
-              (head.empty() || ::send(sock, head.data(), static_cast<int>(head.size()), 0) == static_cast<int>(head.size()));
+    bool ok = head.empty() || ::send(sock, head.data(), static_cast<int>(head.size()), 0) == static_cast<int>(head.size());
     if (ok) {
         std::lock_guard lock(stream.mutex);
         // Whoever closed the stream has not seen this socket.

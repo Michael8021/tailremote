@@ -345,6 +345,21 @@ extension UpdaterMenuTests {
         defer { try? fm.removeItem(at: staged.stageDir) }
         XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: staged.extractedApp)?.version, "2.1.0")
 
+        // An app that another signer's requirement does not allow must be rejected, and so must every one
+        // when the installed app has no requirement of its own.
+        for (name, requirement) in [("other", "identifier \"com.example.other\""), ("none", nil)] {
+            let other = try createAppBundle(
+                at: fixtureRoot.appendingPathComponent("archive-test/\(name)/TailRemote.app", isDirectory: true),
+                version: "2.0.0",
+                adHocSign: true,
+                requirement: requirement
+            )
+            let bundle = try XCTUnwrap(InstalledAppBundle.validate(appBundleURL: other))
+            XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex, installedApp: bundle)) {
+                XCTAssertEqual(($0 as NSError).code, 8)
+            }
+        }
+
         // Wrong bundle ID archive must be rejected
         let wrongIDApp = try createAppBundle(
             at: fixtureRoot.appendingPathComponent("archive-test/WrongIDSrc/TailRemote.app", isDirectory: true),
