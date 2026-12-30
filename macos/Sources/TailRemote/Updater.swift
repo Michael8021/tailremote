@@ -131,6 +131,11 @@ final class AppUpdater {
         showAlerts: Bool = true,
         completion: (@MainActor (String?) -> Void)? = nil
     ) {
+        if self === Self.shared {
+            // Fork: the upstream feed would replace this build with the official one.
+            completion?(nil)
+            return
+        }
         if manifestCheckInFlight {
             pendingManualAlert = pendingManualAlert || (manual && showAlerts)
             if let completion { checkWaiters.append(completion) }

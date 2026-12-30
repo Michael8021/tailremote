@@ -125,7 +125,8 @@ extension TailRTCSession {
                 floorBps = 2_500_000
             }
             let capBps = stateLock.withLock { $0.maxBitrateCapBps }
-            effectiveBps = min(capBps, max(bps, floorBps))
+            // HEVC refines the stopped picture in place, which needs a few larger frames.
+            effectiveBps = min(capBps, max(isHEVC ? bps * 4 : bps, floorBps))
         } else if isSettle {
             effectiveBps = bps
         } else {
@@ -173,11 +174,9 @@ extension TailRTCSession {
     private func ensureEncoderLocked(
         width: Int32,
         height: Int32,
-        color: MediaColor,
-        preferSpeed: Bool = true
+        color: MediaColor
     ) -> (session: VTCompressionSession?, oldEncoder: OwnedVTEncoder?, lowLatency: Bool) {
-        if let vtEncoder, vtWidth == width, vtHeight == height, vtColor == color,
-           (!isHEVC || vtPrefersSpeed == preferSpeed) {
+        if let vtEncoder, vtWidth == width, vtHeight == height, vtColor == color {
             return (vtEncoder.session, nil, vtEncoder.isLowLatencyRateControl)
         }
         videoEncoderGeneration &+= 1
@@ -289,7 +288,7 @@ extension TailRTCSession {
         let maxDelayCount = (isHEVC && is4K) ? 1 : 0
         var optionalProps: [(CFString, CFTypeRef)] = [
             (kVTCompressionPropertyKey_MaxFrameDelayCount, NSNumber(value: maxDelayCount)),
-            (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, (isHEVC && !preferSpeed) ? kCFBooleanFalse : kCFBooleanTrue)
+            (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
         ]
         if #available(macOS 12.0, *) {
             optionalProps.append((kVTCompressionPropertyKey_MaxAllowedFrameQP, NSNumber(value: 51)))
@@ -309,7 +308,7 @@ extension TailRTCSession {
         vtWidth = width
         vtHeight = height
         vtColor = color
-        vtPrefersSpeed = preferSpeed
+        vtPrefersSpeed = true
         lastEncodeTimestampNs = 0
         lastVTPtsNs = 0
         appliedExpectedFps = initExpectedFps
@@ -390,10 +389,19 @@ extension TailRTCSession {
                     if hevcMotionFrames >= 3 { preferSpeed = true }
                 }
             }
-            let modeChanged = isHEVC && vtEncoder != nil && vtPrefersSpeed != preferSpeed
-            let (enc, old, isLL) = ensureEncoderLocked(width: width, height: height, color: frameColor, preferSpeed: preferSpeed)
+            let (enc, old, isLL) = ensureEncoderLocked(width: width, height: height, color: frameColor)
+            // Switch the running encoder. A new one starts with a keyframe of
+            // about 1 MB, right when a drag starts and again when it stops.
+            if isHEVC, let enc, vtPrefersSpeed != preferSpeed {
+                _ = VTSessionSetProperty(
+                    enc,
+                    key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                    value: preferSpeed ? kCFBooleanTrue : kCFBooleanFalse
+                )
+                vtPrefersSpeed = preferSpeed
+            }
             let (kf, kfDropped, currentBps): (Bool, Bool, Int) = stateLock.withLock { state in
-                let result = (old != nil && !modeChanged) || forceKeyFrame || state.pendingKeyFrame
+                let result = old != nil || forceKeyFrame || state.pendingKeyFrame
                 state.pendingKeyFrame = false
                 return (result, state.keyFrameDropCount > 0, state.targetBitrateBps)
             }

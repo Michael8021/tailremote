@@ -74,6 +74,9 @@ app="$PWD/.build/TailRemote.app"
 rm -rf "$app/Contents/Frameworks"
 mkdir -p "$app/Contents/"{MacOS,Resources,Library/LaunchDaemons}
 cp Packaging/Info.plist "$app/Contents/Info.plist"
+# Fork: builds outside the release workflow still carry the upstream version they sit on.
+version=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' ../CHANGELOG.md | cut -c5-)
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
 rm -f "$app/Contents/Resources/Assets.car"
 cp Packaging/TailRemote.icns "$app/Contents/Resources/"
 cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDaemons/"
@@ -117,6 +120,7 @@ elif [[ "$identity" == "Developer ID Application:"* ]]; then
 else
     sign_flags+=(--timestamp=none)
 fi
+[[ -z "${SIGN_KEYCHAIN:-}" ]] || sign_flags+=(--keychain "$SIGN_KEYCHAIN")
 codesign "${sign_flags[@]}" "$app"
 codesign --verify --deep --strict "$app"
 # Finder tracks the bundle's modification time when refreshing its icon.
