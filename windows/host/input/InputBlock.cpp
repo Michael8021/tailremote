@@ -41,14 +41,24 @@ void putDesktopInFront() {
     if (!window) return;
     SetLayeredWindowAttributes(window, 0, 0, LWA_ALPHA);
     // SetForegroundWindow is refused here, but restoring a minimized window does take the front.
-    for (int attempt = 0; attempt < 3 && GetForegroundWindow() != window; ++attempt) {
-        ShowWindow(window, SW_MINIMIZE);
-        pumpFor(100);
-        ShowWindow(window, SW_RESTORE);
-        pumpFor(200);
-    }
+    const auto takeFront = [window] {
+        for (int attempt = 0; attempt < 3 && GetForegroundWindow() != window; ++attempt) {
+            ShowWindow(window, SW_MINIMIZE);
+            pumpFor(100);
+            ShowWindow(window, SW_RESTORE);
+            pumpFor(200);
+        }
+        return GetForegroundWindow() == window;
+    };
     // Hand it on before closing, or Windows returns to the window that was in front before.
-    if (GetForegroundWindow() == window) SetForegroundWindow(GetShellWindow());
+    if (takeFront()) {
+        const HWND desktop = GetShellWindow();
+        if (desktop) SetForegroundWindow(desktop);
+        pumpFor(100);
+        // A desktop with more rights is no better. Stay in front, unseen, until somebody picks a window.
+        if (inputBlock() != InputBlock::None) takeFront();
+        while (GetForegroundWindow() == window) pumpFor(100);
+    }
     DestroyWindow(window);
 }
 } // namespace

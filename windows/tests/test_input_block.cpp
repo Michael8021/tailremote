@@ -30,7 +30,7 @@ int child() {
     if (cursorMoves()) return fail("the window does not block input, so this proves nothing");
     tv::leaveAdminWindow();
     for (int i = 0; i < 50 && tv::inputBlock() != tv::InputBlock::None; ++i) Sleep(100);
-    Sleep(500); // The helper window is gone now; the front must stay where it is.
+    Sleep(1500); // The front must stay free of it, also once the desktop had its turn.
     if (tv::inputBlock() != tv::InputBlock::None) return fail("the window is still in front");
     if (!cursorMoves()) return fail("the cursor still does not move");
     std::puts("input came back");
