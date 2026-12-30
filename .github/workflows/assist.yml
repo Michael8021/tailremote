@@ -91,17 +91,25 @@ jobs:
           path: TailRemote.zip.enc
           if-no-files-found: error
       # The real app with its test harness: the window, then a session from the code to the end.
-      - name: Window and end to end
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: assist/go.mod
+          cache-dependency-path: assist/go.sum
+      - name: Window
         env:
           TAILREMOTE_ASSIST_SERVER: ''
         run: |
           TAILREMOTE_UI_TEST=1 ./macos/build.sh --release
-          (cd assist && go build -o ../relay-mac ./relay)
           python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app
+      - name: End to end
+        run: |
+          (cd assist && go build -o ../relay-mac ./relay)
           cd assist/e2e && npm install --no-audit --no-fund && npx playwright install chromium
+          failed=
           for mode in "" --relay-only --no-udp; do
-            node assist.mjs --relay ../../relay-mac --host "$GITHUB_WORKSPACE/macos/.build/TailRemote.app" $mode
+            node assist.mjs --relay ../../relay-mac --host "$GITHUB_WORKSPACE/macos/.build/TailRemote.app" $mode || failed=1
           done
+          [ -z "$failed" ]
 
   # A server from nothing, an update, an update that does not work, and the way back.
   deploy:

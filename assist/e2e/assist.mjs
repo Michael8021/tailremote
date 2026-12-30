@@ -252,7 +252,11 @@ try {
   // Each system gets its own; the browser says which one it runs on.
   const [link, file] = process.platform === 'darwin' ? ['/download/mac', 'TailRemote.zip'] : ['/download', 'TailRemote.exe'];
   await page.route('**' + link, (route) => route.fulfill({ headers: { 'content-disposition': `attachment; filename="${file}"` }, contentType: 'application/octet-stream', body: 'exe' }));
-  await page.goto(origin + '/');
+  // Chromium drops what it loads when an address appears, as while nat.sh sets up the other networks.
+  await until(() => page.goto(origin + '/').then(() => true, (error) => {
+    if (error.message.includes('ERR_NETWORK_CHANGED')) return false;
+    throw error;
+  }), 'a network that stays');
   const [exe] = await Promise.all([page.waitForEvent('download'), page.click('footer a')]);
   assert(exe.suggestedFilename() === file && page.url() === origin + '/get', 'the download shows no guide');
   await page.goto(origin + '/');

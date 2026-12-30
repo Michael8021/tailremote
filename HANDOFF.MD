@@ -230,6 +230,7 @@
 - Windows 不分大小写：测试用的 `Web` 不能解到仓库目录里，会和 `web` 合成一个。
 - Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
 - CI 的 `deploy` 任务偶尔失败，是那台 GitHub 机器的 443 端口已被别的程序占用，重跑换一台就过。`install` 现在会先检查 80 和 443，并写出是谁占的；还不知道是哪个程序。
+- `nat` 里浏览器报 `ERR_NETWORK_CHANGED`，是同时搭别的模拟网络时地址变了，`assist.mjs` 会重新打开页面。
 - CI 的 `macos` 任务会长时间排队，15 分钟分不到机器就算失败（“not acquired by Runner”），是 GitHub 的 Mac 机器不够，重跑即可。它不影响 Windows 的 exe。
 - Mac 端到端测试要用 `TAILREMOTE_UI_TEST=1` 构建的 app，`assist.mjs` 通过标准输入按按钮。在有人用的 Mac 上加 `--gentle`：不点击、不动剪贴板。正式版构建去掉了反射信息，Swift 枚举不能直接打印成名字。
 - CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。

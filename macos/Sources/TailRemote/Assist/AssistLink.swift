@@ -14,6 +14,7 @@ final class AssistLink: @unchecked Sendable {
     deinit { tr_assist_link_destroy(raw) }
 
     func prepare(_ rtc: OpaquePointer) async {
+        nonisolated(unsafe) let rtc = rtc
         await withCheckedContinuation { done in
             queue.async {
                 tr_assist_link_prepare(self.raw, rtc)
@@ -24,7 +25,8 @@ final class AssistLink: @unchecked Sendable {
 
     /// Nil when the answer does not fit.
     func complete(_ rtc: OpaquePointer, answer: String, offer: String) async -> String? {
-        await withCheckedContinuation { done in
+        nonisolated(unsafe) let rtc = rtc
+        return await withCheckedContinuation { done in
             queue.async {
                 var buffer = [CChar](repeating: 0, count: answer.utf8.count + 4096)
                 strlcpy(&buffer, answer, buffer.count)
