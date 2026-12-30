@@ -477,6 +477,29 @@ func TestLargeTransfersInParallel(t *testing.T) {
 	wg.Wait()
 }
 
+func TestGetPageFitsTheComputer(t *testing.T) {
+	s, err := newServer(config{origin: "http://assist.test", portalDir: "../portal", loginKey: testKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15"
+	const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
+	for _, c := range []struct{ path, agent, download string }{
+		{"/get", mac, `url=/download/mac"`},
+		{"/get", windows, `url=/download"`},
+		{"/get?for=mac", windows, `url=/download/mac"`},
+		{"/get?for=windows", mac, `url=/download"`},
+	} {
+		r := httptest.NewRequest("GET", "http://assist.test"+c.path, nil)
+		r.Header.Set("User-Agent", c.agent)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), c.download) {
+			t.Errorf("%s for %.30s: %d without %s", c.path, c.agent, w.Code, c.download)
+		}
+	}
+}
+
 func TestLimits(t *testing.T) {
 	f := newFixture(t)
 	c := f.client()

@@ -10,7 +10,7 @@ bool RelaySocket::open(const Endpoint& endpoint) {
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return false;
     WinHttpSetTimeouts(session, 10000, 10000, 20000, kSilenceMs);
-    HINTERNET connection = WinHttpConnect(session, endpoint.host.c_str(), endpoint.port, 0);
+    HINTERNET connection = WinHttpConnect(session, std::wstring(endpoint.host.begin(), endpoint.host.end()).c_str(), endpoint.port, 0);
     {
         std::lock_guard lock(mutex_);
         session_ = session;

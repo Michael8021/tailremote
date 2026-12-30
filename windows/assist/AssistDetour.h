@@ -1,6 +1,6 @@
 #pragma once
+#include "AssistPlatform.h"
 #include "AssistSocket.h"
-#include <winsock2.h>
 #include <array>
 #include <atomic>
 #include <memory>

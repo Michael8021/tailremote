@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <meta http-equiv="refresh" content="1;url=/download/mac" />
+    <title>让别人远程帮你</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="stylesheet" href="/assist/portal.css" />
+    <link rel="stylesheet" href="/assist/get.css" />
+  </head>
+  <body>
+    <header><img src="/icon.svg" alt="" width="36" height="36" />远程协助</header>
+    <main>
+      <h1>正在下载，接着照图做</h1>
+      <p class="again"><a href="/download/mac">没有开始下载？点这里</a></p>
+      <ol>
+        <li>
+          <h2>打开“下载”文件夹里的 TailRemote</h2>
+          <div class="scene">
+            <div class="file hit" aria-hidden="true"><img src="/icon.svg" alt="" width="40" height="40" /><span>TailRemote</span></div>
+          </div>
+          <h3>如果出现这个窗口，点“完成”</h3>
+          <div class="scene">
+            <div class="alert" aria-hidden="true"><strong>未打开“TailRemote”</strong><p>Apple 无法验证“TailRemote”是否包含可能危害 Mac 安全或泄漏隐私的恶意软件。</p><div class="alert-buttons"><span class="yes hit">完成</span><span>移到废纸篓</span></div></div>
+          </div>
+        </li>
+        <li>
+          <h2>打开“系统设置”里的“隐私与安全性”，滚到最下面，点“仍要打开”</h2>
+          <div class="scene">
+            <div class="settings" aria-hidden="true">
+              <div class="side"><span>通用</span><span>辅助功能</span><span class="on">隐私与安全性</span><span>桌面与程序坞</span></div>
+              <div class="pane"><strong>安全性</strong><p>已阻止“TailRemote”以保护 Mac。</p><span class="btn hit">仍要打开</span></div>
+            </div>
+          </div>
+        </li>
+        <li>
+          <h2>两项权限都点“去授权”，在打开的设置里打开 TailRemote</h2>
+          <div class="scene two">
+            <div class="panel" aria-hidden="true">
+              <div class="section">需要 macOS 权限</div>
+              <div class="card"><strong>屏幕录制</strong><span class="btn main hit">去授权</span></div>
+              <div class="card"><strong>辅助功能</strong><span class="btn main">去授权</span></div>
+            </div>
+            <div class="switch" aria-hidden="true"><img src="/icon.svg" alt="" width="28" height="28" /><span>TailRemote</span><i class="hit"></i></div>
+          </div>
+          <h3>如果提示要重新打开，点“退出并重新打开”</h3>
+        </li>
+        <li>
+          <h2>点“远程协助”，再点“获取连接码”</h2>
+          <div class="scene two"><div class="panel" aria-hidden="true">
+            <div class="bar-top"><span class="lights"><i></i><i></i><i></i></span><span class="tabs"><span class="tab"><b class="dot"></b>Tailscale</span><span class="tab"><b class="dot good"></b>LAN / VPN</span><span class="tab on hit"><b class="dot"></b>远程协助</span></span><span class="state"><b class="dot good"></b>就绪</span></div>
+            <div class="section">共享此 Mac</div><div class="card"><strong>请人远程帮我</strong><span class="btn main hit">获取连接码</span></div>
+          </div></div>
+        </li>
+        <li>
+          <h2>把这 6 位数字告诉帮你的人</h2>
+          <div class="scene"><div class="panel" aria-hidden="true">
+            <div class="bar-top"><span class="lights"><i></i><i></i><i></i></span><span class="tabs"><span class="tab"><b class="dot"></b>Tailscale</span><span class="tab"><b class="dot good"></b>LAN / VPN</span><span class="tab on"><b class="dot"></b>远程协助</span></span><span class="state"><b class="dot good"></b>就绪</span></div>
+            <div class="section">共享此 Mac</div><div class="card"><strong class="number">738 204</strong><span class="btn">取消</span><span class="btn main">复制</span></div>
+          </div></div>
+        </li>
+      </ol>
+      <p class="other"><a href="/get?for=windows">用的是 Windows？</a></p>
+    </main>
+  </body>
+</html>

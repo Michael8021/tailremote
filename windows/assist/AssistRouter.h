@@ -1,6 +1,5 @@
 #pragma once
 #include "RouterPort.h"
-#include "rtc/Session.h"
 #include <atomic>
 #include <condition_variable>
 #include <memory>
@@ -21,11 +20,12 @@ struct RouterSearch {
 
 // One port on the router that leads to the engine's. Removed with this object, and by the router
 // itself soon after a crash.
-class RouterPort final : public Rtc::PublicPort {
+class RouterPort {
 public:
     RouterPort(std::shared_ptr<const RouterSearch> search, uint16_t enginePort, std::string publicIp, uint16_t publicPort);
-    ~RouterPort() override;
-    std::string candidate(int waitMs) override;
+    ~RouterPort();
+    // The SDP line for it, or nothing. The router may take a moment to answer.
+    std::string candidate(int waitMs);
 
 private:
     void run();

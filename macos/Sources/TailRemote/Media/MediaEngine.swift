@@ -40,6 +40,8 @@ final class MediaEngine {
     private nonisolated(unsafe) var displayReconfigRegistered = false
     private var captureRestartTask: Task<Void, Never>?
     var onAllSessionsClosed: (() -> Void)?
+    /// Set for an assist run; every session then needs a link.
+    var openLink: (() -> AssistLink?)?
     var onSessionCountChanged: ((Int) -> Void)?
 
     deinit {
@@ -126,7 +128,7 @@ final class MediaEngine {
     }
 
     private func updateActivity() {
-        PlatformPower.setSessionActive(!sessions.isEmpty)
+        PlatformPower.setSessionActive(!sessions.isEmpty, for: self)
         onSessionCountChanged?(sessions.count)
         if sessions.isEmpty {
             stopDisplayObservers()
@@ -220,7 +222,9 @@ final class MediaEngine {
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
                 preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
-        let transport = try backend.makeSession()
+        let link = openLink?()
+        if openLink != nil && link == nil { throw MediaError("Session closed.") }
+        let transport = try backend.makeSession(link: link)
         let capture = MediaCapture(transport: transport)
         #if !TAILREMOTE_RELEASE_APP
         if trace, FrameTrace.directory != nil {

@@ -91,8 +91,10 @@ actor HostHTTPServer {
     private var directListener: TailHTTPServer?
     private var directTask: Task<Void, Never>?
     private let directAdvertiser = DirectNetworkAdvertiser()
+    private let directHost: String
     var directConfig = DirectNetworkConfig()
     private var directBoundPort: UInt16 = 0
+    var directPort: UInt16 { directBoundPort }
     private var directGeneration: UInt64 = 0
     var authFailures: [String: [Date]] = [:]
 
@@ -158,8 +160,10 @@ actor HostHTTPServer {
             TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
         },
         localKey: String = LocalKeyStore.generateKey(),
-        localKeyURL: URL? = nil
+        localKeyURL: URL? = nil,
+        directHost: String = "0.0.0.0"
     ) {
+        self.directHost = directHost
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
@@ -184,6 +188,7 @@ actor HostHTTPServer {
     }
 
     private func syncAdvertiser() {
+        guard directHost == "0.0.0.0" else { return }
         directAdvertiser.sync(
             remoteURL: remoteAvailable ? remoteOrigin : nil,
             directPort: directConfig.enabled ? directBoundPort : nil
@@ -261,7 +266,7 @@ actor HostHTTPServer {
         }
 
         // Start the new listener before stopping the existing one.
-        let newServer = TailHTTPServer(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
+        let newServer = TailHTTPServer(host: directHost, port: config.port, reuse: true, pacer: pacer)
         let newTask = Task {
             do { try await newServer.run { request in await self.httpResponseDirect(to: request) } }
             catch is CancellationError { }

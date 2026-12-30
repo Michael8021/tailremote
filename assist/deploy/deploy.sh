@@ -1,6 +1,6 @@
 #!/bin/bash
 # deploy.sh <config> install    A new Debian or Ubuntu server, from nothing. Safe to run again.
-# deploy.sh <config> update     This commit's relay, pages and exe. Goes back by itself if they do not work.
+# deploy.sh <config> update     This commit's relay, pages and apps. Goes back by itself if they do not work.
 # deploy.sh <config> rollback   What ran before the last update.
 # The config is a copy of example.env, kept outside the repository.
 set -euo pipefail
@@ -13,6 +13,8 @@ root=$(cd "$here/../.." && pwd)
 NAME=tailremote-assist
 CERT_DIR=
 EXE=
+MAC_ZIP=
+MAC_SIGNING=
 PACKAGE_KEY_FILE=$HOME/.config/tailremote-assist/package.key
 # shellcheck disable=SC1090
 . "$1"
@@ -46,8 +48,12 @@ trap 'rm -rf "$work"' EXIT
 
 # ---- What gets deployed ----
 
-fetch_exe() {
-  if [ -n "$EXE" ]; then cp "$EXE" "$work/stage/download/TailRemote.exe"; return; fi
+fetch_apps() {
+  if [ -n "$EXE" ] && [ -n "$MAC_ZIP" ]; then
+    cp "$EXE" "$work/stage/download/TailRemote.exe"
+    cp "$MAC_ZIP" "$work/stage/download/TailRemote.zip"
+    return
+  fi
   # The newest build of exactly this code. Notes may have changed since.
   local run sha found=
   local repo; repo=$(git -C "$root" remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
@@ -56,20 +62,33 @@ fetch_exe() {
   done < <(gh run list -R "$repo" --workflow assist.yml --status success -L 20 --json databaseId,headSha --jq '.[]|"\(.databaseId) \(.headSha)"')
   [ -n "$found" ] || die "No finished build of this commit. Push it and wait for the Remote Assist workflow."
   echo "Build $found"
-  gh run download "$found" -R "$repo" -n installer-encrypted -D "$work/ci"
-  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$PACKAGE_KEY_FILE" \
-    -in "$work/ci/TailRemote.exe.enc" -out "$work/stage/download/TailRemote.exe"
+  gh run download "$found" -R "$repo" -n installer-encrypted -n mac-encrypted -D "$work/ci"
+  local file
+  for file in TailRemote.exe TailRemote.zip; do
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$PACKAGE_KEY_FILE" \
+      -in "$(find "$work/ci" -name "$file.enc")" -out "$work/stage/download/$file"
+  done
+  [ -z "$MAC_SIGNING" ] || sign_mac
+}
+
+# Without a certificate of its own the app is a new one to macOS after every update, and the
+# permissions it was given are gone. The key stays on this computer, so it is signed here.
+sign_mac() {
+  mkdir "$work/mac"
+  ditto -x -k "$work/stage/download/TailRemote.zip" "$work/mac"
+  "$here/macsign.sh" "$work/mac/TailRemote.app" "$MAC_SIGNING"
+  ditto -c -k --norsrc --keepParent "$work/mac/TailRemote.app" "$work/stage/download/TailRemote.zip"
 }
 
 upload() {
   local arch
-  # The pages, the relay and the exe belong together, so all of them come from the commit.
+  # The pages, the relay and the apps belong together, so all of them come from the commit.
   git -C "$root" diff --quiet HEAD -- assist web || die "assist/ or web/ has changes that are not committed."
   mkdir -p "$work/stage/download"
   git -C "$root" archive HEAD web assist/portal | tar -x -C "$work/stage"
   mv "$work/stage/assist/portal" "$work/stage/portal"
   rmdir "$work/stage/assist"
-  fetch_exe
+  fetch_apps
   case $(remote 'uname -m') in
     x86_64) arch=amd64 ;;
     aarch64) arch=arm64 ;;
@@ -129,8 +148,9 @@ check() {
   local file page
   remote 'sleep 2; systemctl is-active --quiet "$NAME"' || { echo "The relay does not run." >&2; return 1; }
   [ "$(get /download | sum)" = "$(sum < "$work/stage/download/TailRemote.exe")" ] || { echo "/download is not the new exe." >&2; return 1; }
-  for file in index.html get.html portal.js files.js viewer.js; do
-    case $file in index.html) page=/assist/ ;; get.html) page=/get ;; *) page=/assist/$file ;; esac
+  [ "$(get /download/mac | sum)" = "$(sum < "$work/stage/download/TailRemote.zip")" ] || { echo "/download/mac is not the new Mac app. Does nginx know it? Compare its settings with nginx.conf here." >&2; return 1; }
+  for file in index.html get.html get-mac.html portal.js files.js viewer.js; do
+    case $file in index.html) page=/assist/ ;; get.html) page=/get ;; get-mac.html) page="/get?for=mac" ;; *) page=/assist/$file ;; esac
     [ "$(get "$page" | sum)" = "$(sum < "$work/stage/portal/$file")" ] || { echo "$page is not the new one." >&2; return 1; }
   done
   # Not a failure: the network this runs in may be the one that blocks UDP.

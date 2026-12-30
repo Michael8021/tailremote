@@ -245,7 +245,7 @@ extension HostController {
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
                 switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
             )
-            return ["sessionID": result.sessionID, "sdp": result.sdp]
+            return ["sessionID": result.sessionID, "sdp": result.sdp, "iceRestart": true, "files": assisting]
         } catch {
             media.lastSessionError = error.localizedDescription
             throw error

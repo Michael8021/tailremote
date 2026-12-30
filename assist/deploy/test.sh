@@ -10,10 +10,11 @@ sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=assist.test -ad
   -keyout /etc/assist-test/privkey.pem -out /etc/assist-test/fullchain.pem 2>/dev/null
 cp /etc/assist-test/fullchain.pem "$T/ca.pem"
 export CURL_CA_BUNDLE=$T/ca.pem
-printf '%s\n' 'SSH="sudo bash -c"' DOMAIN=assist.test "PUBLIC_IP=$IP" CERT_DIR=/etc/assist-test "EXE=$T/exe" > "$T/env"
+printf '%s\n' 'SSH="sudo bash -c"' DOMAIN=assist.test "PUBLIC_IP=$IP" CERT_DIR=/etc/assist-test "EXE=$T/exe" "MAC_ZIP=$T/zip" > "$T/env"
+echo mac > "$T/zip"
 
 deploy() { assist/deploy/deploy.sh "$T/env" "$1"; }
-served() { curl -fsS --resolve "assist.test:443:$IP" https://assist.test/download; }
+served() { curl -fsS --resolve "assist.test:443:$IP" "https://assist.test/download${1:-}"; }
 login() {
   curl -sS -o /dev/null -w '%{http_code}' --resolve "assist.test:443:$IP" -H 'Origin: https://assist.test' \
     -H 'Content-Type: application/json' -d "{\"code\":\"$1\"}" https://assist.test/assist/login
@@ -35,6 +36,7 @@ echo one > "$T/exe"
 deploy install 2>&1 | tee "$T/log"
 if grep -q Warning "$T/log"; then exit 1; fi
 expect "exe after install" "$(served)" one
+expect "Mac app" "$(served /mac)" mac
 grep -q "authenticator app" "$T/log"
 code
 expect "right code" "$(login "$used")" 200

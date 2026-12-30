@@ -1,7 +1,5 @@
+#include "AssistPlatform.h"
 #include "AssistBridge.h"
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -111,10 +109,10 @@ bool Bridge::connect(Stream& stream) {
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port_);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    const SOCKET sock = port_ == 0 ? INVALID_SOCKET : ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    const SOCKET sock = port_ == 0 ? INVALID_SOCKET : openSocket(SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCKET) return false;
-    BOOL noDelay = TRUE;
-    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&noDelay), sizeof(noDelay));
+    const int noDelay = 1;
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
     bool ok = ::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
               (head.empty() || ::send(sock, head.data(), static_cast<int>(head.size()), 0) == static_cast<int>(head.size()));
     if (ok) {

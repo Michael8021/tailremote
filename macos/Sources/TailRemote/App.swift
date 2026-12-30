@@ -77,31 +77,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app.mainMenu = makeMainMenu(target: target ?? app)
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        Self.installMainMenu(on: NSApp)
-        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
-        let uiTestMode = UITestHarness.isEnabled(CommandLine.arguments)
-        let serverPort: UInt16 = uiTestMode ? 0 : TSAccess.localPort
-        let localKeyURL: URL? = uiTestMode ? nil : LocalKeyStore.defaultURL
-        #else
-        let serverPort: UInt16 = TSAccess.localPort
-        let localKeyURL: URL? = LocalKeyStore.defaultURL
-        #endif
-        let headlessLaunch = CommandLine.arguments.contains("--headless")
-        let loginLaunch = headlessLaunch || NSAppleEventManager.shared().currentAppleEvent?
-            .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = Self.makeStatusBarIcon()
-        statusItem.button?.toolTip = "TailRemote"
-        let menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
-
-        let resources = Bundle.main.resourceURL!.appendingPathComponent("Web")
+    private static func makeServer(
+        for host: HostController,
+        port: UInt16,
+        localKeyURL: URL? = nil,
+        directHost: String = "0.0.0.0"
+    ) -> HostHTTPServer {
         let transfer = host.transfer
-        server = HostHTTPServer(
-            webRoot: resources,
-            port: serverPort,
+        return HostHTTPServer(
+            webRoot: Bundle.main.resourceURL!.appendingPathComponent("Web"),
+            port: port,
             handler: { [host] request in
                 await host.handle(request)
             },
@@ -123,8 +108,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return (entry.url, entry.name)
                 }
             },
-            localKeyURL: localKeyURL
+            localKeyURL: localKeyURL,
+            directHost: directHost
         )
+    }
+
+    private(set) lazy var assist = AssistService(
+        displays: host.displays,
+        otherSessions: { [host] in host.media.sessionCount },
+        makeServer: { Self.makeServer(for: $0, port: 0, directHost: "127.0.0.1") }
+    )
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.installMainMenu(on: NSApp)
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        let uiTestMode = UITestHarness.isEnabled(CommandLine.arguments)
+        let serverPort: UInt16 = uiTestMode ? 0 : TSAccess.localPort
+        let localKeyURL: URL? = uiTestMode ? nil : LocalKeyStore.defaultURL
+        #else
+        let serverPort: UInt16 = TSAccess.localPort
+        let localKeyURL: URL? = LocalKeyStore.defaultURL
+        #endif
+        let headlessLaunch = CommandLine.arguments.contains("--headless")
+        let loginLaunch = headlessLaunch || NSAppleEventManager.shared().currentAppleEvent?
+            .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = Self.makeStatusBarIcon()
+        statusItem.button?.toolTip = "TailRemote"
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        server = Self.makeServer(for: host, port: serverPort, localKeyURL: localKeyURL)
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
             Task {
@@ -254,6 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             LocalKeyStore.remove(at: LocalKeyStore.defaultURL, matching: server.localKey)
         }
         #endif
+        assist?.close()
         tailnetRecovery.stop()
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
@@ -667,6 +683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if mainWindow == nil {
             let model = HubViewModel(
                 host: host,
+                assist: assist,
                 updater: updater,
                 initialStatus: initialStatus,
                 onSyncTailnet: { [weak self] done in

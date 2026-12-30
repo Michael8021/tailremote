@@ -7,7 +7,7 @@ enum TailRemoteCLI {
     static func shouldHandle(_ args: [String]) -> Bool {
         guard args.count >= 2 else { return false }
         let first = args[1]
-        if ["--headless", "--daemon", "--ui-smoke", "--ui-fuzz"].contains(first) {
+        if ["--headless", "--daemon", "--ui-smoke", "--ui-fuzz", "--ui-assist"].contains(first) {
             return false
         }
         if first.hasPrefix("-psn_") || first.hasPrefix("-Apple") || first.hasPrefix("-NS") {

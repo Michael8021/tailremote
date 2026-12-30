@@ -6,6 +6,11 @@ if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
 else()
   set(TV_NUMERIC_VERSION "2.0.0")
 endif()
+# Fork: "2.5.1+56" is the 56th change on top of the official 2.5.1.
+set(TV_BUILD 0)
+if(_tv_ver MATCHES "\\+([0-9]+)$")
+  set(TV_BUILD "${CMAKE_MATCH_1}")
+endif()
 project(TailRemoteWindows VERSION ${TV_NUMERIC_VERSION} LANGUAGES C CXX RC)
 function(tv_add_version_rc target desc internal orig)
   set(TV_FILE_DESCRIPTION "${desc}")
@@ -158,8 +163,10 @@ add_library(host STATIC
   host/VirtualDisplayPackage.cpp
   assist/Assist.cpp
   assist/AssistBridge.cpp
+  assist/AssistController.cpp
   assist/AssistDetour.cpp
   assist/AssistFiles.cpp
+  assist/AssistRoute.cpp
   assist/AssistRouter.cpp
   assist/AssistSocket.cpp
   assist/AssistTunnel.cpp

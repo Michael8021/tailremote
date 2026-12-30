@@ -1,10 +1,11 @@
-/* The pictures copy the Windows app and Windows itself, so they keep their colours in dark mode too. */
+/* The pictures copy the app and the system it runs on, so they keep their colours in dark mode too. */
 :root { --backdrop: #e8eff6; --mark: #f26a00; }
 @media (prefers-color-scheme: dark) { :root { --backdrop: #1a2a3a; --mark: #ff8a2b; } }
 main { max-width: 980px; padding: clamp(36px, 9vh, 96px) 0 80px; }
 main h1 { margin-bottom: 10px; }
 .again { margin: 0 0 64px; }
-.again a { color: var(--soft); text-underline-offset: 4px; }
+.other { margin: 0; }
+.again a, .other a { color: var(--soft); text-underline-offset: 4px; }
 ol { margin: 0; padding: 0; list-style: none; counter-reset: step; }
 li { counter-increment: step; position: relative; padding: 0 0 72px 76px; }
 li::before {
@@ -64,6 +65,28 @@ h3 { margin: 28px 0 14px; font-size: 17px; font-weight: 600; }
 .uac-buttons { border-radius: 0 0 8px 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 20px; background: #ececec; }
 .uac-buttons span { padding: 8px; border: 1px solid #cfcfcf; border-radius: 5px; background: #fff; text-align: center; }
 
+.lights { display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; }
+.lights i:nth-child(3) { background: #28c840; }
+.two { gap: 24px; }
+.card + .card { margin-top: 10px; }
+.alert { width: 100%; max-width: 270px; padding: 22px 18px 18px; border-radius: 12px; background: #f6f6f7; box-shadow: 0 10px 30px #0b203640; text-align: center; }
+.alert strong { font-size: 15px; font-weight: 600; }
+.alert p { margin: 10px 0 18px; font-size: 13px; line-height: 1.5; }
+.alert-buttons { display: grid; gap: 12px; }
+.alert-buttons span { padding: 6px; border-radius: 7px; background: #e2e2e5; }
+.alert-buttons .yes { background: #347cf3; color: #fff; }
+.settings { display: grid; grid-template-columns: 150px 1fr; width: 100%; max-width: 560px; border-radius: 12px; background: #fff; box-shadow: 0 10px 30px #0b203626; }
+.side { display: grid; align-content: start; gap: 4px; padding: 20px 12px; border-radius: 12px 0 0 12px; background: #eeeef1; }
+.side span { padding: 6px 10px; border-radius: 7px; }
+.side .on { background: #347cf3; color: #fff; }
+.pane { padding: 24px 22px 28px; }
+.pane strong { font-size: 15px; font-weight: 600; }
+.pane p { margin: 12px 0 16px; }
+.switch { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 360px; padding: 14px 18px; border-radius: 12px; background: #fff; box-shadow: 0 1px 4px #0b203614; font-size: 15px; }
+.switch i { width: 40px; height: 24px; margin-left: auto; border-radius: 12px; background: radial-gradient(circle at 28px 12px, #fff 9px, #34c759 10px); }
+
 @media (max-width: 640px) {
   li { padding: 0 0 56px; }
   li:not(:last-child)::after { display: none; }
@@ -71,7 +94,9 @@ h3 { margin: 28px 0 14px; font-size: 17px; font-weight: 600; }
   .scene { padding: 28px 14px; }
   .cut { padding-bottom: 0; }
   .pair { grid-template-columns: 1fr; }
-  .state, .win { display: none; }
+  .state, .win, .lights { display: none; }
+  .settings { grid-template-columns: 1fr; }
+  .side { display: none; }
   .bar-top { justify-content: center; }
   .card { flex-wrap: wrap; padding: 16px; }
   .card strong { width: 100%; }

@@ -303,6 +303,11 @@ struct ShareTabButton {
         }
     }
 
+    func setTitle(_ title: String) {
+        label.stringValue = title
+        control.customAccessibilityLabel = title
+    }
+
     func update(selected: Bool, active: Bool) {
         control.customAccessibilityValue = selected ? 1 : 0
         label.font = NSFont.systemFont(ofSize: 11.5, weight: selected ? .semibold : .medium)

@@ -297,7 +297,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         doc.root().set("sessionID", key)
                   .set("sdp", sdp)
                   .set("iceRestart", true)
-                  .set("files", rtc.hasFiles());
+                  .set("files", rtc.hasLink());
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {

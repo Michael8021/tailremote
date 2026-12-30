@@ -1,6 +1,12 @@
+#include "AssistPlatform.h"
 #include "AssistRouter.h"
-#include <ws2tcpip.h>
+#ifdef _WIN32
 #include <iphlpapi.h>
+#else
+#include <net/route.h>
+#include <sys/time.h>
+#endif
+#include <cstring>
 #include <random>
 
 namespace tv::assist {
@@ -8,11 +14,59 @@ namespace {
 constexpr unsigned kLeaseSeconds = 600;
 constexpr int kPortTaken = 718;
 
+#ifndef _WIN32
+in_addr nextHop(in_addr to) {
+    struct { rt_msghdr head; char addresses[512]; } message{};
+    in_addr via{};
+    const int s = ::socket(PF_ROUTE, SOCK_RAW, AF_INET);
+    if (s < 0) return via;
+    const timeval timeout{1, 0};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    sockaddr_in destination{};
+    destination.sin_len = sizeof(destination);
+    destination.sin_family = AF_INET;
+    destination.sin_addr = to;
+    std::memcpy(message.addresses, &destination, sizeof(destination));
+    message.head.rtm_msglen = sizeof(message.head) + sizeof(destination);
+    message.head.rtm_version = RTM_VERSION;
+    message.head.rtm_type = RTM_GET;
+    message.head.rtm_addrs = RTA_DST;
+    message.head.rtm_seq = 1;
+    const pid_t self = getpid();
+    ssize_t n = ::write(s, &message, message.head.rtm_msglen);
+    // Every program's questions and answers pass here.
+    for (int left = 64; n > 0 && left > 0; --left) {
+        n = ::read(s, &message, sizeof(message));
+        if (n < static_cast<ssize_t>(sizeof(message.head)) || message.head.rtm_type != RTM_GET ||
+            message.head.rtm_pid != self || message.head.rtm_seq != 1) continue;
+        if (message.head.rtm_errno || !(message.head.rtm_flags & RTF_GATEWAY)) break;
+        const char* at = message.addresses;
+        const char* end = reinterpret_cast<const char*>(&message) + n;
+        for (int bit = 1; bit <= RTA_GATEWAY && at < end; bit <<= 1) {
+            if (!(message.head.rtm_addrs & bit)) continue;
+            const auto* address = reinterpret_cast<const sockaddr*>(at);
+            if (bit == RTA_GATEWAY && address->sa_family == AF_INET && at + sizeof(sockaddr_in) <= end) {
+                via = reinterpret_cast<const sockaddr_in*>(at)->sin_addr;
+            }
+            at += address->sa_len ? (address->sa_len + 3) & ~3 : 4;
+        }
+        break;
+    }
+    ::close(s);
+    return via;
+}
+#endif
+
 std::string gatewayToward(const std::string& ip) {
     in_addr to{}, via{};
+    if (inet_pton(AF_INET, ip.c_str(), &to) != 1) return {};
+#ifdef _WIN32
     MIB_IPFORWARDROW route{};
-    if (inet_pton(AF_INET, ip.c_str(), &to) != 1 || GetBestRoute(to.s_addr, 0, &route) != NO_ERROR) return {};
+    if (GetBestRoute(to.s_addr, 0, &route) != NO_ERROR) return {};
     via.s_addr = route.dwForwardNextHop;
+#else
+    via = nextHop(to);
+#endif
     char text[INET_ADDRSTRLEN]{};
     return via.s_addr != 0 && inet_ntop(AF_INET, &via, text, sizeof(text)) ? text : "";
 }

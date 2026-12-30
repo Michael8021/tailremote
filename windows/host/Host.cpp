@@ -116,8 +116,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     }
     if (assist) {
         state.directCfg = DirectConfig{true, 0, assist->token};
-        state.rtc.setStunServer(assist->stunIp, assist->stunPort, assist->stunAltPort, assist->detour, assist->openPort);
-        state.rtc.setFiles(assist->openFiles);
+        state.rtc.setLink(assist->openLink);
     }
     // Display modes changed through the regular host are not an assist session's to restore.
     state.restorePending = state.physicalModes && !assist;
@@ -441,7 +440,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         outDoc.root().set("ok", true);
         reply(res, outDoc);
     });
-    std::optional<assist::Controller> assistance;
+    std::optional<assist::Assistance> assistance;
     if (!test) assistance.emplace().registerRoutes(server, state);
     server.Post("/api/direct", [&](const Req& r, Res& res){
         if (!state.local(r) || (test && !options)) return replyError(res, "Local access required.", 403);

@@ -50,6 +50,13 @@ final class MainWindowController: NSObject {
 
     init(model: HubViewModel) {
         self.model = model
+        super.init()
+        // Show who is in control and how to end it, without taking the focus from either person.
+        model.onAssistJoined = { [weak self] in
+            guard let window = self?.window else { return }
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.orderFrontRegardless()
+        }
     }
 
     deinit {

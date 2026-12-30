@@ -52,6 +52,15 @@ let mbedtlsSSLLib = dtlsServerOnly
     ? "\(mbedtlsPrefix)/lib/libmbedtls_srv.a"
     : "\(mbedtlsPrefix)/lib/libmbedtls.a"
 
+// The relay for being helped with a connection code. Without it the feature is absent.
+let assistServer = ProcessInfo.processInfo.environment["TAILREMOTE_ASSIST_SERVER"] ?? ""
+let repoRoot = URL(fileURLWithPath: tailrtcRoot).deletingLastPathComponent().path
+let assistFlags = [
+    "-I\(repoRoot)/windows/assist",
+    "-I\(repoRoot)/windows/host/json",
+    "-DTR_ASSIST_SERVER=\"\(assistServer)\""
+]
+
 let package = Package(
     name: "TailRemote",
     platforms: [.macOS(.v13)],
@@ -73,7 +82,15 @@ let package = Package(
             ]
         ),
         .target(name: "VirtualDisplay", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
-        .executableTarget(name: "TailRemote", dependencies: ["CTailRTC", "VirtualDisplay"]),
+        .target(
+            name: "AssistCore",
+            dependencies: ["CTailRTC"],
+            cSettings: [.unsafeFlags(assistFlags)],
+            cxxSettings: [.unsafeFlags(assistFlags + ["-fobjc-arc"])],
+            linkerSettings: [.linkedFramework("Foundation")]
+        ),
+        .executableTarget(name: "TailRemote", dependencies: ["CTailRTC", "VirtualDisplay", "AssistCore"]),
         .testTarget(name: "HostHTTPServerTests", dependencies: ["TailRemote"])
-    ]
+    ],
+    cxxLanguageStandard: .cxx20
 )

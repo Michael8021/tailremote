@@ -2,17 +2,12 @@
 #include <atomic>
 #include <functional>
 #include <string>
-#include "rtc/Session.h"
+#include "../assist/SessionLink.h"
 namespace tv {
 // Remote assist: one loopback-only Direct listener with a given token, nothing persisted.
 struct AssistOptions {
     std::string token;
-    std::string stunIp;
-    uint16_t stunPort = 0;
-    uint16_t stunAltPort = 0;
-    Rtc::Detour detour;
-    Rtc::OpenPort openPort;
-    Rtc::OpenFiles openFiles;
+    assist::OpenLink openLink;
     std::function<void(int)> listening;
     std::function<void(bool)> sessionsChanged;
 };

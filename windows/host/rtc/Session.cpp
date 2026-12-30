@@ -70,8 +70,8 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
             sendBinary(frame.data(), frame.size());
     });
     cfg.on_datachannel_message = &Session::onDataChannelMessageCb;
-    if (rtc_.openFiles_) {
-        files_ = rtc_.openFiles_([this](const std::string& message) { return sendFile(message); });
+    if (rtc_.openLink_) {
+        link_ = rtc_.openLink_();
         cfg.on_bulk_message = &Session::onBulkMessageCb;
     }
     cfg.min_bitrate_bps = 300000u;
@@ -93,7 +93,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 Session::~Session() {
     closeSession();
     if (textFocus_) textFocus_->stop();
-    if (files_) files_->stop();
+    if (link_) link_->stop();
     const bool hadTransport = (transport_ != nullptr);
     if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
@@ -107,7 +107,7 @@ Session::~Session() {
         tailrtc_destroy(transport_);
         transport_ = nullptr;
     }
-    files_.reset();
+    link_.reset();
     textFocus_.reset();
     input_.close();
     if (timerPeriodActive_) {
@@ -168,16 +168,7 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
 
 void Session::onBulkMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
-    if (!self->closed_.load(std::memory_order_acquire)) self->files_->receive(data, len);
-}
-
-bool Session::sendFile(const std::string& message) {
-    while (transport_ && !closed_.load(std::memory_order_acquire)) {
-        const int rc = tailrtc_send_bulk(transport_, reinterpret_cast<const uint8_t*>(message.data()), message.size());
-        if (rc != -3) return rc == 0;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return false;
+    if (!self->closed_.load(std::memory_order_acquire)) self->link_->receive(data, len);
 }
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
@@ -287,25 +278,6 @@ void Session::syncAudioLocked(bool wantAudio) {
     }
 }
 
-// Keeps what is known when the server does not answer.
-bool Session::findPublicAddress(int timeoutMs) {
-    tailrtc_public_addr_t found{};
-    if (rtc_.stunIp_.empty() || tailrtc_gather_srflx(transport_, rtc_.stunIp_.c_str(), rtc_.stunPort_,
-                                                     rtc_.stunAltPort_, timeoutMs, &found) != 0) {
-        return false;
-    }
-    const auto line = [&](const char* start, uint16_t port) {
-        return start + std::string(found.ip) + " " + std::to_string(port) + " typ srflx raddr 0.0.0.0 rport 0\r\n";
-    };
-    publicCandidates_ = line("a=candidate:99 1 udp 1694498815 ", found.port);
-    if (!publicPort_ && rtc_.openPort_) {
-        publicPort_ = rtc_.openPort_(tailrtc_local_port(transport_), found.ip, found.port);
-    }
-    // Two ports tell the viewer that this network gives every destination another one.
-    if (found.alt_port != found.port) publicCandidates_ += line("a=candidate:98 1 udp 1694498559 ", found.alt_port);
-    return true;
-}
-
 bool Session::answer(const std::string& offer, const std::vector<std::string>& hostIps, bool audio,
                      std::string& sdpOut, std::string& errOut,
                      const std::string& codec, const std::string& preferredCodec, bool direct,
@@ -361,9 +333,7 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
-        if (!findPublicAddress(1500) && rtc_.detour_) {
-            detour_ = rtc_.detour_(tailrtc_local_port(transport_), detourCandidate_);
-        }
+        if (link_) link_->prepare(transport_);
         int rc = tailrtc_handle_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
@@ -394,8 +364,7 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
         startVideoLocked(encCodec, h264Profile, fitPolicy_, hdrPipeline);
         syncAudioLocked(audio && st.audio_enabled != 0);
     } else {
-        // The network may have changed since, or not have answered then.
-        findPublicAddress(1000);
+        if (link_) link_->prepare(transport_);
         int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                            answerBuf.data(), answerBuf.size());
         if (rc != 0) {
@@ -408,13 +377,7 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
     }
 
     answerBuf.resize(std::strlen(answerBuf.c_str()));
-    const auto at = answerBuf.find("a=end-of-candidates");
-    if (at != std::string::npos) {
-        answerBuf.insert(at, publicCandidates_ + (publicPort_ ? publicPort_->candidate(300) : std::string()) + detourCandidate_);
-    }
-    // For a viewer whose network changes ports: it says which ones it may come from.
-    tailrtc_open_toward(transport_, offer.c_str());
-    sdpOut = std::move(answerBuf);
+    sdpOut = link_ ? link_->complete(transport_, std::move(answerBuf), offer) : std::move(answerBuf);
     return true;
 }
 

@@ -74,9 +74,9 @@ app="$PWD/.build/TailRemote.app"
 rm -rf "$app/Contents/Frameworks"
 mkdir -p "$app/Contents/"{MacOS,Resources,Library/LaunchDaemons}
 cp Packaging/Info.plist "$app/Contents/Info.plist"
-# Fork: builds outside the release workflow still carry the upstream version they sit on.
-version=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' ../CHANGELOG.md | cut -c5-)
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
+# Fork: the upstream version this build sits on, and as the build number the changes since.
+version=$(../assist/version.sh)
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${version%+*}" -c "Set :CFBundleVersion ${version##*+}" "$app/Contents/Info.plist"
 rm -f "$app/Contents/Resources/Assets.car"
 cp Packaging/TailRemote.icns "$app/Contents/Resources/"
 cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDaemons/"

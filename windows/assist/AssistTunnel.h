@@ -1,7 +1,6 @@
 #pragma once
 #include "AssistBridge.h"
 #include "AssistSocket.h"
-#include <winsock2.h>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>

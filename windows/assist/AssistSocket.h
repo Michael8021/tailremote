@@ -1,16 +1,21 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace tv::assist {
 
 struct Endpoint {
-    std::wstring host;
+    std::string host;
     uint16_t port = 443;
     bool secure = true;
 };
+// A host name with an optional http(s):// before and :port after it. Nothing when it is empty.
+std::optional<Endpoint> parseEndpoint(std::string_view url);
 
 // A WebSocket to the assist relay. close() may be called from any thread and cancels the others.
 class RelaySocket {
@@ -31,14 +36,22 @@ public:
     void close();
 
 private:
+    std::mutex mutex_; // Guards the handles.
+#ifdef _WIN32
     void* handle();
 
-    std::mutex mutex_; // Guards the handles.
     void* session_ = nullptr;
     void* connection_ = nullptr;
     void* request_ = nullptr;
     void* socket_ = nullptr;
     std::mutex sendMutex_;
+#else
+    struct Connection;
+    std::shared_ptr<Connection> connection();
+
+    std::shared_ptr<Connection> connection_;
+    std::mutex sendMutex_;
+#endif
 };
 
 } // namespace tv::assist

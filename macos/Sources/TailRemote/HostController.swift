@@ -17,8 +17,13 @@ final class HostController {
     let dropProbe = DropTargetProbe()
     var nativeFileDrag = NativeFileDrag()
 
-    init(displays: PlatformDisplays? = nil) {
+    /// Serves one assist run beside the regular host, whose settings and callbacks stay its own.
+    let assisting: Bool
+    var onWatched: ((Bool) -> Void)?
+
+    init(displays: PlatformDisplays? = nil, assisting: Bool = false) {
         self.displays = displays ?? PlatformDisplays()
+        self.assisting = assisting
     }
     lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID) async -> Bool = { [weak self] normX, normY, displayID in
         guard let self else { return false }
@@ -46,10 +51,12 @@ final class HostController {
         engine.onSessionCountChanged = { [weak self] count in
             if count > 0 { self?.cancelDisplayRestore() }
             self?.transfer.setWatching(count > 0)
+            self?.onWatched?(count > 0)
         }
         transfer.onClipboardEvent = { [weak engine] frame in
             engine?.broadcastBinary(frame)
         }
+        if assisting { return engine }
         AppUpdater.shared.onStateChanged = { [weak engine] update in
             if let frame = BinaryControlFrame.encodeHostUpdate(from: update) {
                 engine?.broadcastBinary(frame)

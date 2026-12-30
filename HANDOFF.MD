@@ -18,8 +18,10 @@
 | 位置 | 内容 |
 | --- | --- |
 | `assist/relay` | VPS 服务：登录、连接码、API 隧道、内嵌 STUN/TURN（pion） |
-| `assist/portal` | 协助网页，`get.html` 是下载和分步图解；`viewer.js` 由 relay 注入官方网页，给 WebRTC 加上 TURN |
-| `windows/assist` | 协助控制器（`Assist.cpp`，在 host 进程里）、隧道、协助文案 |
+| `assist/portal` | 协助网页，`get.html`、`get-mac.html` 是下载和分步图解，relay 按浏览器报的系统选一个；`viewer.js` 由 relay 注入官方网页，给 WebRTC 加上 TURN |
+| `windows/assist` | 两个系统共用的 C++：状态机（`AssistController`）、隧道、绕行、打洞（`AssistRoute`）、文件。只有 `Assist.cpp`、`AssistSocket.cpp` 是 Windows 专用 |
+| `macos/Sources/AssistCore` | 直接编译上面那些文件，加 Mac 的 WebSocket 和给 Swift 用的 C 接口。改协议只改一处 |
+| `macos/Sources/TailRemote/Assist` | 会话期间的第二个 host、主窗口的“远程协助”卡片、文案（和 `Assist.cpp` 里的保持一致） |
 | `windows/panel` | 主界面多一个“远程协助”标签，沿用原卡片样式；只通过本机 `/api/assist` 和 host 通信 |
 | `assist/relay/detour.go`、`windows/assist/AssistDetour.cpp` | 对方网络封 UDP 时，媒体改走 WebSocket |
 | `assist/portal/files.js`、`windows/assist/AssistFiles.cpp`、`AssistBridge.cpp` | 直连时文件不经过 VPS；`AssistBridge` 也是 VPS 隧道用的流转发 |
@@ -40,7 +42,7 @@
 
 1. `git fetch upstream`，快进 `main`，在 `assist` 上 `git merge main`。不用 rebase：提交已有几十个，同一处冲突要重复解很多次。冲突多半在 `tailrtc/src/sctp*.c/h`、`Session.cpp` 和 `panel/*`。把现在的改动套到 v2.5.0 上试过，冲突 3 个文件，都在 SCTP；套到 v2.4.0 上冲突 13 个。越早跟越省事，不要攒几个大版本。
 2. 解冲突时保留“坑”里写了原因的改动，尤其是停用官方更新源。上游网页加了内联脚本或外部资源时改 `serveWeb`。
-3. 推 `assist`，Actions 全绿才算好，先看 `nat` 任务里的两步 Latency。版本号自动取自 `CHANGELOG.md`。
+3. 推 `assist`，Actions 全绿才算好，先看 `nat` 任务里的两步 Latency。版本号由 `assist/version.sh` 生成：`2.5.1+56` 是官方 2.5.1 加本 fork 的 56 次提交，合并上游后自动从头数。要完整历史，浅克隆只得到官方版本号。
 4. `assist/deploy/deploy.sh <配置> update`。
 5. 真机连一次，看直连、传文件和结束。
 
@@ -51,8 +53,8 @@
 - **域名不变**：exe 只认域名，不用重新构建，发出去的 exe 继续能用。把 DNS 的 A 记录指到新 IP 即可，不能套 CDN，因为 STUN/TURN 用同一个域名直连。
 - **换域名**：改 Actions Secret `ASSIST_SERVER`，重新构建，旧 exe 作废。Secret `ASSIST_PACKAGE_KEY` 不用变。
 - 全新的 Debian 或 Ubuntu：把 `assist/deploy/example.env` 复制到仓库外面填好，运行 `deploy.sh <配置> install`。它装 Nginx 和证书、建用户和服务、开 ufw，第一次会打印一把密钥，手动加进 Google Authenticator 之类的应用。证书要等 DNS 指过来才能签，没指好时会停下，指好再跑一遍即可。云厂商自己的防火墙要手动放行 TCP 80、443、3478，UDP 3478、30100–30140。
-- 3478 和 30140 写死在 exe 里（`Assist.cpp`），不能改。
-- `update` 用当前提交构建 relay 和网页，从 Actions 取同一份代码的 exe，换上后从公网核对，不对就自动退回；relay 没变就不重启。重启会中断正在进行的协助。`rollback` 回到上一次更新之前。服务器上的 Nginx 和 systemd 配置只有 `install` 会写，`install` 不碰不是它写的配置。
+- 3478 和 30140 写死在程序里（`AssistRoute.cpp`），不能改。
+- `update` 用当前提交构建 relay 和网页，从 Actions 取同一份代码的 exe 和 Mac 版，换上后从公网核对，不对就自动退回；relay 没变就不重启。重启会中断正在进行的协助。`rollback` 回到上一次更新之前。服务器上的 Nginx 和 systemd 配置只有 `install` 会写，`install` 不碰不是它写的配置。
 - 脚本由 CI 的 `deploy` 任务在干净的 Ubuntu 上验证：安装、更新、坏版本自动退回、手动退回。没有验证的是真实域名签证书那一步。
 - 不用脚本、自己配反向代理时，照 `assist/deploy/nginx.conf` 改，它每一条都有用处。
 
@@ -80,6 +82,10 @@
 - Mac 版：先 `tailrtc/scripts/build_mbedtls_min.sh`，再 `macos/build.sh --release`。
   - 给 `tailrtc/src` 加 C 文件时，要在 `macos/Sources/CTailRTC` 加对应的 `rtc_*.c`，否则只有 Mac 链接失败。Actions 的 `macos` 任务会查出来。
   - 临时签名每次换版本都要重新授权屏幕录制和辅助功能。所以构建后再跑 `assist/deploy/macsign.sh <app> <证书目录>`，用固定的自签名证书签。证书在仓库外单独的钥匙串里，不用设为受信任；`codesign --keychain` 找不到它，必须临时放进钥匙串搜索列表。证书丢了就要重新授权一次。
+  - 给别人的 Mac 版没有公证，首次打开会被拦，要到“系统设置 → 隐私与安全性”点“仍要打开”。只有付费开发者账号能去掉这一步。只有 Apple 芯片版。
+  - `deploy.sh` 配了 `MAC_SIGNING` 就在本机用自签名证书签好再上传，私钥不交给 GitHub。
+  - 不在“应用程序”文件夹里运行时不登记开机自启。
+  - 本机命令行工具的 `usr/include/c++/v1` 是残留的空壳时，C++ 会报 `cstdint not found`：把 `CPLUS_INCLUDE_PATH` 和 `OBJCPLUS_INCLUDE_PATH` 设成 `$(xcrun --show-sdk-path)/usr/include/c++/v1`。
 - 单 exe 由 `windows/portable.ps1` 把发布 ZIP 里压缩过的网页和许可证写进 exe 资源，`Server::embedded` 读取。浏览器可能把它存成 `TailRemote (1).exe`，所以重新启动自己要用 `executablePath()`，不能写死文件名。
 - 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
 
@@ -224,6 +230,8 @@
 - Windows 不分大小写：测试用的 `Web` 不能解到仓库目录里，会和 `web` 合成一个。
 - Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
 - CI 的 `deploy` 任务偶尔失败，是那台 GitHub 机器的 443 端口已被别的程序占用，重跑换一台就过。`install` 现在会先检查 80 和 443，并写出是谁占的；还不知道是哪个程序。
+- CI 的 `macos` 任务会长时间排队，15 分钟分不到机器就算失败（“not acquired by Runner”），是 GitHub 的 Mac 机器不够，重跑即可。它不影响 Windows 的 exe。
+- Mac 端到端测试要用 `TAILREMOTE_UI_TEST=1` 构建的 app，`assist.mjs` 通过标准输入按按钮。在有人用的 Mac 上加 `--gentle`：不点击、不动剪贴板。正式版构建去掉了反射信息，Swift 枚举不能直接打印成名字。
 - CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
@@ -234,6 +242,7 @@
 (cd assist && go test -race ./...)
 node --test tests/*.test.mjs
 node assist/e2e/assist.mjs --relay <relay> --host <devhost> --engine <enginehost> --video <h264> [--relay-only | --find-direct | --no-udp]
+node assist/e2e/assist.mjs --relay <relay> --host <TailRemote.app> [--gentle] [同上]
 node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 ```
 
@@ -241,7 +250,7 @@ node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 
 真机测试的两端脚本含真实地址，放在服务器自己的私有运维目录 `assist/live-test`，约 2 分钟跑完一轮。
 
-## 状态（2026-12-29）
+## 状态（2026-12-30）
 
 **已上线**
 
@@ -249,16 +258,16 @@ node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 - 真机直连实测：传文件约 10 MB/s，走 VPS 2.8 MB/s；下载 200 MB 时画面没有卡顿，延迟只多 10 ms；被控端 CPU 约一个核的 10%，内存 45 MB；静止约 0，只动鼠标 0.16 Mbps。
 - 动态密码、新网页、下载图解、代理提示、去掉闪烁：公网上验证过登录和下载，还没有和真实 Windows 连过。还在用长密码的旧服务器，要先放好 `login.key`、把 systemd 里的 `-password-file` 改成 `-login-key-file`，再 `update`；退回长密码版本时参数也要改回去，否则起不来。
 
+- 低延迟改动（见“画面延迟”）：Windows 版 2026-12-30 发布，还没在真机上试。用户的 Mac 也是这一版。
+
 **做完未上线**
 
-- 低延迟改动（见“画面延迟”）：Windows 新版还没发布。用户的 Mac 已装上全部改动。
-
-**待做**
-
-- Mac 也能用连接码被控制，做在主界面里（用户已定）。
+- Mac 用连接码被控制。本机四种网络（直连、只走中转、封 UDP、先中转再直连）的端到端测试都过。
+- 版本号后缀、下载页按系统选择。上线要给服务器的 Nginx 加 `/download/mac`（见 `nginx.conf`），并重启一次 relay。
 
 **没测过、没查明**
 
+- 从下载到出码，在一台没装过的 Mac 上走一遍（被拦、授权两项、重新打开）。图解是照系统文案画的。
 - `deploy.sh install` 用真实域名签证书。
 - 真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
 - 没买代码签名证书（用户决定），所以下载后双击会有 SmartScreen 提示。

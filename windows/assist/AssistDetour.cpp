@@ -1,7 +1,6 @@
 #include "AssistDetour.h"
 #include "Json.h"
-#include <windows.h>
-#include <ws2tcpip.h>
+#include <chrono>
 
 namespace tv::assist {
 
@@ -44,17 +43,16 @@ SOCKET Detour::peer(uint8_t number) {
     if (number >= kMaxPeers) return INVALID_SOCKET;
     SOCKET s = peers_[number];
     if (s != INVALID_SOCKET) return s;
-    s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    s = openSocket(SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return s;
     sockaddr_in engine{};
     engine.sin_family = AF_INET;
     engine.sin_port = htons(enginePort_);
     engine.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    u_long nonBlocking = 1;
     // Room for a key frame, but not for seconds of video when the link is slower than that.
     const int buffer = 512 * 1024;
     setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buffer), sizeof(buffer));
-    if (ioctlsocket(s, FIONBIO, &nonBlocking) != 0 ||
+    if (!setNonBlocking(s) ||
         ::connect(s, reinterpret_cast<sockaddr*>(&engine), sizeof(engine)) != 0) {
         closesocket(s);
         return INVALID_SOCKET;
@@ -85,7 +83,7 @@ void Detour::fromEngine() {
     while (!closing_) {
         WSAPOLLFD polled[kMaxPeers];
         uint8_t numbers[kMaxPeers];
-        ULONG count = 0;
+        unsigned count = 0;
         for (uint8_t i = 0; i < kMaxPeers; ++i) {
             const SOCKET s = peers_[i];
             if (s == INVALID_SOCKET) continue;
@@ -94,11 +92,11 @@ void Detour::fromEngine() {
         }
         // The timeout is also how soon a new peer is noticed.
         if (count == 0) {
-            Sleep(20);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
         }
         if (WSAPoll(polled, count, 20) <= 0) continue;
-        for (ULONG i = 0; i < count; ++i) {
+        for (unsigned i = 0; i < count; ++i) {
             if (polled[i].revents == 0) continue;
             packet[0] = static_cast<char>(numbers[i]);
             // In turns, so that one peer cannot hold up another.

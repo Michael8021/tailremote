@@ -7,6 +7,8 @@ enum LoginItemService {
 
     static func configureIfNeeded(onComplete: @escaping @MainActor () -> Void) {
         guard !UserDefaults.standard.bool(forKey: "ConfiguredLoginItem") else { return }
+        // Fork: whoever runs it from the Downloads folder only wants to be helped once.
+        guard Bundle.main.bundlePath.contains("/Applications/") else { return }
         let previous = pending
         pending = Task<Void, Error>.detached(priority: .utility) {
             _ = await previous?.result

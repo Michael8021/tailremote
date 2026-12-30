@@ -1,6 +1,7 @@
 // End to end: real relay, real web client in Chromium, and an assist host.
-//   node assist.mjs --relay <bin> --host <TailRemote.exe | devhost> [--engine <bin> --video <h264>] [--relay-only | --find-direct | --no-udp]
+//   node assist.mjs --relay <bin> --host <TailRemote.exe | TailRemote.app | devhost> [--engine <bin> --video <h264>] [--relay-only | --find-direct | --no-udp]
 // --find-direct: only the relay works at first; the session must move to a direct path once there is one.
+// --gentle: a Mac somebody uses: no clicks, and its clipboard stays as it is.
 // --no-udp: the host's network blocks UDP; its media must come through a WebSocket.
 import { chromium } from 'playwright';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -18,10 +19,12 @@ const { values: opt } = parseArgs({
     'relay-only': { type: 'boolean', default: false }, 'find-direct': { type: 'boolean', default: false },
     'no-udp': { type: 'boolean', default: false }, // Used by nat.sh:
     public: { type: 'string' }, other: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, 'max-latency': { type: 'string' }, port: { type: 'string', default: '18790' },
-    channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false },
+    channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false }, gentle: { type: 'boolean', default: false },
   },
 });
 const windows = process.platform === 'win32';
+const mac = opt.host.endsWith('.app'); // Built with its test harness, see UITestHarness.swift.
+const app = windows || mac;
 // --zh: the host was built to show Chinese.
 const label = opt.zh ? { get: '获取连接码', copy: '复制', cancel: '取消', end: '结束' }
   : { get: 'Get code', copy: 'Copy', cancel: 'Cancel', end: 'End' };
@@ -29,9 +32,9 @@ const repo = fileURLToPath(new URL('../..', import.meta.url));
 const here = fileURLToPath(new URL('.', import.meta.url));
 const address = opt.public ?? '127.0.0.1';
 const origin = `http://${address}:${opt.port}`;
-// The Windows host always asks ports 3478 and 30140; other hosts leave them free for a local relay.
-const stunPort = windows ? 3478 : Number(opt.port) - 5000;
-const stunAltPort = windows ? 30140 : stunPort + 90;
+// The apps always ask ports 3478 and 30140; other hosts leave them free for a local relay.
+const stunPort = app ? 3478 : Number(opt.port) - 5000;
+const stunAltPort = app ? 30140 : stunPort + 90;
 const turnPort = opt['no-udp'] ? stunPort + 1 : stunPort; // Nobody answers the host then.
 const lan = opt.public ?? Object.values(networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address))?.address ?? '127.0.0.1';
 const mode = ['relay-only', 'find-direct', 'no-udp'].find((m) => opt[m]) ?? 'direct';
@@ -63,7 +66,11 @@ async function until(check, what, ms = 25000) {
 }
 function assert(ok, what) { if (!ok) throw new Error(what); }
 const ui = (...args) => execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'panel.ps1'), ...args], { encoding: 'utf8' });
-const shot = (name) => opt.shots && ui('shot', resolve(opt.shots, `${opt.zh ? 'zh' : 'en'}-${mode}-${name}.png`));
+// The Mac app says what it shows, one line for every change.
+const press = (what) => host.stdin.write(what + '\n');
+const shows = (what, ms) => until(() => host.log.trimEnd().split('\n').findLast((l) => l.startsWith('ASSIST ')).match(what), 'panel: ' + what, ms);
+const macCode = async () => (await shows(/^ASSIST \w+ code-(\d{6})$/))[1];
+const shot = (name) => opt.shots && windows && ui('shot', resolve(opt.shots, `${opt.zh ? 'zh' : 'en'}-${mode}-${name}.png`));
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const pattern = (size) => { const b = Buffer.alloc(size); for (let i = 0; i < size; i++) b[i] = i % 251; return b; };
@@ -107,7 +114,7 @@ async function checkFiles(direct) {
     assert(r.status === 200, 'upload: ' + JSON.stringify(r));
     const saved = JSON.parse(r.body);
     let hash = saved.sha256;
-    if (windows) {
+    if (app) {
       hash = sha256(readFileSync(join(folder, saved.name)));
       rmSync(join(folder, saved.name));
     }
@@ -122,23 +129,25 @@ async function checkFiles(direct) {
   if (direct) {
     relayed.length = 0;
     assert((await upload('cancelled.bin', 300_000_000, { cancelAt: 5_000_000 })).aborted, 'upload could not be cancelled');
-    if (windows) await until(() => !existsSync(join(folder, 'cancelled.bin')), 'removal of the cancelled file', 8000);
+    if (app) await until(() => !existsSync(join(folder, 'cancelled.bin')), 'removal of the cancelled file', 8000);
     else await until(() => host.log.includes('upload cut off'), 'host told about the cancelled upload', 8000);
     assert(!relayed.length, 'a cancelled upload went on through the relay');
     arrived(await upload('broken.bin', 4_000_000, { breakAt: 100 }), 4_000_000);
     assert(relayed.length === 1, 'a broken direct upload did not move to the relay');
   }
 
+  if (mac && opt.gentle) return console.log(JSON.stringify({ direct, upMBps: Math.round(size / up.ms / 100) / 10, fpsMeanwhile: up.fps }));
   const source = join(temp, 'zurück 回.bin');
-  if (windows) {
+  if (app) {
     writeFileSync(source, pattern(size));
-    execFileSync('powershell', ['-NoProfile', '-Command', 'Set-Clipboard -LiteralPath $env:FILE'], { env: { ...process.env, FILE: source } });
+    if (mac) execFileSync('osascript', ['-e', `set the clipboard to POSIX file "${source}"`]);
+    else execFileSync('powershell', ['-NoProfile', '-Command', 'Set-Clipboard -LiteralPath $env:FILE'], { env: { ...process.env, FILE: source } });
     await page.waitForSelector('#transferToastAction:not([hidden])', { timeout: 15000 });
   }
   const asked = Date.now();
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 60000 }),
-    windows ? page.click('#transferToastAction') : page.evaluate((o) => {
+    app ? page.click('#transferToastAction') : page.evaluate((o) => {
       const link = document.createElement('a');
       link.href = '/api/files/download?token=' + o.size;
       link.download = o.name;
@@ -204,6 +213,14 @@ try {
     shot('2-code');
     code = ui('code', label.copy).match(/CODE (\d{6})/)[1];
     ui('press', 'TabTailscale'); // The session must bring its own tab back.
+  } else if (mac) {
+    host = start(join(opt.host, 'Contents/MacOS/TailRemote'), ['--ui-assist'], { TAILREMOTE_ASSIST_SERVER: origin });
+    await until(() => host.log.includes('ASSIST '), 'the Mac app');
+    await shows(/ idle$/);
+    press('assist');
+    press('primary');
+    code = await macCode();
+    press('tailscale'); // The session must bring its own tab back.
   } else {
     host = start(opt.host, ['-relay', `${origin.replace('http', 'ws')}/assist/agent`, '-engine', opt.engine, '-stun-ip', lan,
       '-stun-port', String(stunPort), '-stun-alt-port', String(stunAltPort), '-host-ip', opt['host-ip'] ?? lan, '-video', opt.video]);
@@ -232,10 +249,12 @@ try {
     };
   }, { relayFirst: opt['find-direct'], other: `stun:${opt.other ?? lan}:${stunPort + 95}` });
   // The way of the person who needs help: the download starts by itself, and the page shows what comes next.
-  await page.route('**/download', (route) => route.fulfill({ headers: { 'content-disposition': 'attachment; filename="TailRemote.exe"' }, contentType: 'application/octet-stream', body: 'exe' }));
+  // Each system gets its own; the browser says which one it runs on.
+  const [link, file] = process.platform === 'darwin' ? ['/download/mac', 'TailRemote.zip'] : ['/download', 'TailRemote.exe'];
+  await page.route('**' + link, (route) => route.fulfill({ headers: { 'content-disposition': `attachment; filename="${file}"` }, contentType: 'application/octet-stream', body: 'exe' }));
   await page.goto(origin + '/');
   const [exe] = await Promise.all([page.waitForEvent('download'), page.click('footer a')]);
-  assert(exe.suggestedFilename() === 'TailRemote.exe' && page.url() === origin + '/get', 'the download shows no guide');
+  assert(exe.suggestedFilename() === file && page.url() === origin + '/get', 'the download shows no guide');
   await page.goto(origin + '/');
   await page.type('#login:not([hidden]) #totp', loginCode());
   await page.waitForSelector('#connect:not([hidden])');
@@ -272,9 +291,10 @@ try {
   await page.waitForURL(origin + '/');
   await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth > 0, null, { timeout: 30000 });
   const firstFrameMs = Date.now() - asked;
-  if (windows) shot('3-active');
+  if (mac) await shows(/^ASSIST assist active$/);
+  shot('3-active');
   await page.mouse.move(400, 300);
-  await page.mouse.click(420, 320);
+  if (!opt.gentle) await page.mouse.click(420, 320);
   await page.waitForTimeout(5000);
   const pathShown = () => page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()).then((s) => s.networkPath), sessionID);
   if (opt['no-udp']) {
@@ -371,23 +391,33 @@ try {
   const closed = Date.now();
   await page.close({ runBeforeUnload: true });
   if (windows) ui('wait', 'AssistPrimary', label.get);
+  else if (mac) await shows(/ idle$/, 5000);
   else await until(() => host.log.includes('ended'), 'host told about the closed page', 5000);
   console.log(JSON.stringify({ hostFreeMs: Date.now() - closed }));
   assert(await status() === 409, 'still reachable after closing the page');
 
   // The person ends it: the viewer must fall back to the portal and lose access.
-  if (windows) {
-    ui('press', 'AssistPrimary', label.get);
-    code = ui('code', label.copy).match(/CODE (\d{6})/)[1];
+  if (app) {
+    if (windows) ui('press', 'AssistPrimary', label.get);
+    else press('primary');
+    code = windows ? ui('code', label.copy).match(/CODE (\d{6})/)[1] : await macCode();
     page = portal;
     await page.waitForSelector('#connect:not([hidden])');
     await page.fill('#code', code);
     await page.waitForURL(origin + '/');
-    ui('press', 'AssistSecondary', label.end);
+    if (windows) ui('press', 'AssistSecondary', label.end);
+    else press('secondary');
     await page.waitForURL(origin + '/assist/', { timeout: 10000 });
     assert(await status() === 409, 'still reachable after the end');
-    ui('press', 'AssistPrimary', label.get); // Ready for the next session.
-    ui('press', 'AssistSecondary', label.cancel);
+    if (windows) { // Ready for the next session.
+      ui('press', 'AssistPrimary', label.get);
+      ui('press', 'AssistSecondary', label.cancel);
+    } else {
+      press('primary');
+      await macCode();
+      press('secondary');
+      await shows(/ idle$/);
+    }
     assert(host.exitCode === null, 'the app went away with the session');
   }
   }

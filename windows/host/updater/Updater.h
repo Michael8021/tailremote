@@ -89,6 +89,8 @@ private:
 
 // Reads FILEVERSION from the current executable's version resource (fallback "1.0.0").
 std::string currentVersion();
+// The same with this fork's build number: "2.5.1+56".
+std::string displayVersion();
 
 // Compares two semver strings; returns true if remote > current.
 bool isNewerVersion(const std::string& remote, const std::string& current);

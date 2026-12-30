@@ -30,9 +30,12 @@ final class PlatformPower {
     }
 
     /// Holds a display-sleep prevention assertion while at least one remote viewer is active.
-    static func setSessionActive(_ active: Bool) {
-        shared.setSessionActive(active)
+    static func setSessionActive(_ active: Bool, for owner: AnyObject) {
+        if active { owners.insert(ObjectIdentifier(owner)) } else { owners.remove(ObjectIdentifier(owner)) }
+        shared.setSessionActive(!owners.isEmpty)
     }
+    /// An assist run has an engine of its own.
+    private static var owners: Set<ObjectIdentifier> = []
 
     init(
         declareUserActivity: @escaping (IOPMUserActiveType, inout IOPMAssertionID) -> IOReturn = { userType, assertionID in

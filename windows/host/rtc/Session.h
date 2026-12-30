@@ -5,9 +5,9 @@
 #include "Loopback.h"
 #include "RtcMedia.h"
 #include <tailrtc.h>
+#include "../../assist/SessionLink.h"
 #include <atomic>
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -24,41 +24,12 @@ struct Rtc {
     void startHevcProbe();
     bool hevcSupported() const { return hevc_.load(std::memory_order_acquire); }
     bool ensureHevcSupported();
-    // Set before any session exists; makes answers carry the public address as well.
-    // detour() is for a network where the server does not answer over UDP: it finds another way for
-    // the engine's port, open while the result lives, and gives the SDP line for it.
-    using Detour = std::function<std::shared_ptr<void>(uint16_t enginePort, std::string& candidate)>;
-    // openPort() asks the router to let the engine's port in. The answer may take a moment.
-    struct PublicPort {
-        virtual ~PublicPort() = default;
-        virtual std::string candidate(int waitMs) = 0; // The SDP line for it, or nothing.
-    };
-    using OpenPort = std::function<std::unique_ptr<PublicPort>(uint16_t enginePort, const std::string& publicIp, uint16_t publicPort)>;
-    // Files over the session's own connection. The link gets what the viewer sends, on a thread that
-    // must not wait, and answers with send(), which waits for room and fails once the session ends.
-    struct FileLink {
-        virtual ~FileLink() = default;
-        virtual void receive(const uint8_t* data, size_t size) = 0;
-        virtual void stop() = 0; // After this nothing calls send() any more.
-    };
-    using SendFile = std::function<bool(const std::string& message)>;
-    using OpenFiles = std::function<std::unique_ptr<FileLink>(SendFile send)>;
-    void setFiles(OpenFiles openFiles) { openFiles_ = std::move(openFiles); }
-    bool hasFiles() const { return static_cast<bool>(openFiles_); }
-    void setStunServer(std::string ip, uint16_t port, uint16_t altPort, Detour detour, OpenPort openPort) {
-        stunIp_ = std::move(ip);
-        stunPort_ = port;
-        stunAltPort_ = altPort;
-        detour_ = std::move(detour);
-        openPort_ = std::move(openPort);
-    }
+    // Set before any session exists.
+    void setLink(assist::OpenLink openLink) { openLink_ = std::move(openLink); }
+    bool hasLink() const { return static_cast<bool>(openLink_); }
 private:
     friend class Session;
-    std::string stunIp_;
-    uint16_t stunPort_ = 0, stunAltPort_ = 0;
-    Detour detour_;
-    OpenPort openPort_;
-    OpenFiles openFiles_;
+    assist::OpenLink openLink_;
     std::atomic_bool hevc_{false};
     std::atomic_bool probeStarted_{false};
     std::thread probeThread_;
@@ -118,7 +89,6 @@ private:
     static void onBulkMessageCb(void* ud, const uint8_t* data, size_t len);
 
     void closeSession();
-    bool sendFile(const std::string& message);
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
@@ -136,12 +106,7 @@ private:
     int fps_, maxBitrate_, startBitrate_;
     std::atomic_bool offered_{false};
     bool rateConfigured_ = false;
-    bool findPublicAddress(int timeoutMs);
-    std::string publicCandidates_; // SDP lines with this side's public address, for every answer.
-    std::string detourCandidate_;
-    std::shared_ptr<void> detour_;
-    std::unique_ptr<Rtc::PublicPort> publicPort_;
-    std::unique_ptr<Rtc::FileLink> files_;
+    std::unique_ptr<assist::SessionLink> link_;
     std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};

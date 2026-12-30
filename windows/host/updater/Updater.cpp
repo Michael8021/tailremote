@@ -101,9 +101,7 @@ std::string archKeyBase() {
     return "windows-x64";
 }
 
-} // namespace
-
-std::string currentVersion() {
+std::string fileVersion(bool withBuild) {
     auto self = detail::selfExecutablePath();
     if (!self.empty()) {
         DWORD handle = 0;
@@ -117,13 +115,18 @@ std::string currentVersion() {
                     int major = HIWORD(fi->dwFileVersionMS);
                     int minor = LOWORD(fi->dwFileVersionMS);
                     int patch = HIWORD(fi->dwFileVersionLS);
-                    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+                    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch) +
+                           (withBuild && LOWORD(fi->dwFileVersionLS) ? "+" + std::to_string(LOWORD(fi->dwFileVersionLS)) : "");
                 }
             }
         }
     }
     return "1.0.0";
 }
+} // namespace
+
+std::string currentVersion() { return fileVersion(false); }
+std::string displayVersion() { return fileVersion(true); }
 
 bool isNewerVersion(const std::string& remote, const std::string& current) {
     auto r = parseSemVer(remote);

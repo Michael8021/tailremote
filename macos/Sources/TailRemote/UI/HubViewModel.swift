@@ -36,6 +36,8 @@ struct HubState: Equatable {
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
+    var assist: AssistService.State? // Nil in a build without a relay.
+    var assistCopied = false
 
     static func activeDirectIP(
         enabled: Bool,
@@ -66,6 +68,7 @@ struct HubState: Equatable {
 @MainActor
 final class HubViewModel {
     private let host: HostController
+    private let assistService: AssistService?
     let updater: AppUpdater
     private let onSyncTailnet: (@escaping @MainActor () -> Void) -> Void
     private let onOpenPeer: (DesktopPeer) -> Void
@@ -175,14 +178,21 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
+    var assist: AssistService.State? {
+        didSet { if assist != oldValue { notifyChange() } }
+    }
+    var assistCopied = false {
+        didSet { if assistCopied != oldValue { notifyChange() } }
+    }
+    var onAssistJoined: (() -> Void)?
+    var shareTab: ShareTab = ShareTab(rawValue: UserDefaults.standard.string(forKey: "ShareTab") ?? "") ?? .tailscale {
         didSet {
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if !UITestHarness.isEnabled(CommandLine.arguments) {
-                UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+                UserDefaults.standard.set(shareTab.rawValue, forKey: "ShareTab")
             }
             #else
-            UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+            UserDefaults.standard.set(shareTab.rawValue, forKey: "ShareTab")
             #endif
             if shareTab != oldValue { notifyChange() }
         }
@@ -191,12 +201,13 @@ final class HubViewModel {
     private var directInFlight = false
     private var desiredDirectEnabled: Bool?
     private var copyResetWork: DispatchWorkItem?
+    private var assistCopyResetWork: DispatchWorkItem?
     private var directCopyResetWork: DispatchWorkItem?
     private var peerCopyResetWork: DispatchWorkItem?
     private var aiCopyResetWork: DispatchWorkItem?
 
-    enum ShareTab: Equatable {
-        case tailscale, direct
+    enum ShareTab: String {
+        case tailscale, direct, assist
     }
 
     var directShareURL: String? {
@@ -215,6 +226,7 @@ final class HubViewModel {
 
     init(
         host: HostController,
+        assist: AssistService? = nil,
         updater: AppUpdater? = nil,
         initialStatus: PlatformStatusCache.Snapshot? = nil,
         onSyncTailnet: @escaping (@escaping @MainActor () -> Void) -> Void,
@@ -223,22 +235,61 @@ final class HubViewModel {
         readRecent: @escaping () -> [String: String]
     ) {
         self.host = host
+        self.assistService = assist
         self.updater = updater ?? .shared
         self.onSyncTailnet = onSyncTailnet
         self.onOpenPeer = onOpenPeer
         self.onPeersUpdated = onPeersUpdated
         self.readRecent = readRecent
+        self.assist = assist?.state
+        if assist == nil && shareTab == .assist { shareTab = .tailscale }
+        assist?.onChange = { [weak self] in self?.applyAssist() }
         refreshLocal(status: initialStatus)
     }
 
+    private func applyAssist() {
+        guard let next = assistService?.state else { return }
+        let joined = next.isJoined && assist?.isJoined != true
+        performBatch {
+            assist = next
+            assistCopied = false
+            if joined { shareTab = .assist }
+        }
+        if joined { onAssistJoined?() }
+    }
+
+    func assistPrimary() {
+        guard case .code(let code) = assist else {
+            assistService?.start()
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code, forType: .string)
+        assistCopied = true
+        assistCopyResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.assistCopied = false }
+        assistCopyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
+    func assistSecondary() { assistService?.stop() }
+
     deinit {
         copyResetWork?.cancel()
+        assistCopyResetWork?.cancel()
         directCopyResetWork?.cancel()
         peerCopyResetWork?.cancel()
         aiCopyResetWork?.cancel()
         for work in wakeFeedbackWork.values {
             work.cancel()
         }
+    }
+
+    /// "2.5.1+56": 56 changes of this fork on top of the official 2.5.1.
+    private static func displayVersion(_ official: String) -> String {
+        guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              Int(build) ?? 0 > 0 else { return official }
+        return "\(official)+\(build)"
     }
 
     func makeState() -> HubState {
@@ -273,7 +324,9 @@ final class HubViewModel {
             shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
-            appVersion: updater.currentVersion
+            appVersion: Self.displayVersion(updater.currentVersion),
+            assist: assist,
+            assistCopied: assistCopied
         )
     }
 
@@ -296,6 +349,7 @@ final class HubViewModel {
     }
 
     func refreshLocal(status: PlatformStatusCache.Snapshot? = nil) {
+        assistService?.read()
         performBatch {
             deviceName = Host.current().localizedName ?? "Mac"
             remoteURL = host.access?.url.absoluteString

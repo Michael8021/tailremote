@@ -6,7 +6,7 @@ import ServiceManagement
 @MainActor
 enum UITestHarness {
     static func isEnabled(_ args: [String]) -> Bool {
-        args.contains("--ui-smoke") || args.contains("--ui-fuzz")
+        args.contains("--ui-smoke") || args.contains("--ui-fuzz") || args.contains("--ui-assist")
     }
 
     private static func log(_ msg: String) {
@@ -57,6 +57,14 @@ enum UITestHarness {
         win.displayIfNeeded()
     }
 
+    /// Pictures of the window for whoever looks at them, with TAILREMOTE_UI_SHOTS=<folder>.
+    private static func snapshot(_ win: HubWindow, _ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["TAILREMOTE_UI_SHOTS"], let view = win.contentView,
+              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+    }
+
     private static func checkInvariants(_ win: HubWindow, _ tag: String) {
         check(win.contentView != nil, tag)
         let cs = win.contentRect(forFrameRect: win.frame).size
@@ -91,6 +99,9 @@ enum UITestHarness {
         if args.contains("--ui-smoke") {
             runSmoke(delegate)
         }
+        if args.contains("--ui-assist") {
+            runAssist(delegate)
+        }
         if args.contains("--ui-fuzz") {
             var seed: UInt64 = 0x5441494C52454D31
             var steps = 240
@@ -102,6 +113,61 @@ enum UITestHarness {
         AppLanguage.shared.overrideCode = savedLang
         log("[ui-test] terminating cleanly")
         NSApp.terminate(nil)
+    }
+
+    /// Release builds cannot print the case itself.
+    private static func name(_ state: AssistService.State) -> String {
+        switch state {
+        case .idle: return "idle"
+        case .connecting: return "connecting"
+        case .code(let code): return "code-\(code)"
+        case .starting: return "starting"
+        case .active: return "active"
+        case .offline: return "offline"
+        case .failed: return "failed"
+        }
+    }
+
+    /// For assist/e2e/assist.mjs: presses what a line on stdin names, and tells what the card shows.
+    private static func runAssist(_ delegate: AppDelegate) {
+        guard let ctrl = delegate.mainWindow, let vc = ctrl.window?.contentViewController as? HubViewController else { fail("assist-init") }
+        var lines: [String]? = []
+        let input = FileHandle.standardInput
+        var rest = Data()
+        input.readabilityHandler = { handle in
+            let data = handle.availableData
+            DispatchQueue.main.async {
+                if data.isEmpty { lines = nil; input.readabilityHandler = nil; return }
+                rest.append(data)
+                while let end = rest.firstIndex(of: 10) {
+                    lines?.append(String(decoding: rest[rest.startIndex..<end], as: UTF8.self))
+                    rest = Data(rest[rest.index(after: end)...])
+                }
+            }
+        }
+        var shown = ""
+        var refreshed = Date.distantPast
+        while lines != nil {
+            if refreshed.timeIntervalSinceNow < -1 {
+                refreshed = Date()
+                ctrl.model.refreshLocal()
+            }
+            while lines?.isEmpty == false {
+                switch lines!.removeFirst() {
+                case "tailscale": _ = vc.tailscaleTabBtn.control.accessibilityPerformPress()
+                case "assist": _ = vc.assistTabBtn.control.accessibilityPerformPress()
+                case "primary": _ = vc.assistCard.primaryButton.accessibilityPerformPress()
+                case "secondary": _ = vc.assistCard.secondaryButton.accessibilityPerformPress()
+                default: fail("assist-command")
+                }
+            }
+            let now = "ASSIST \(ctrl.model.shareTab.rawValue) \(ctrl.model.assist.map(name) ?? "absent")"
+            if now != shown {
+                shown = now
+                log(now)
+            }
+            pump(0.05)
+        }
     }
 
     private static func runSmoke(_ delegate: AppDelegate) {
@@ -200,6 +266,22 @@ enum UITestHarness {
         check(vc.tailscaleTabBtn.control.accessibilityPerformPress(), "smoke-tab-ts")
         win.layoutIfNeeded()
         check(model.shareTab == .tailscale && !vc.tailscaleCard.view.isHidden, "smoke-tab-ts-state")
+
+        model.performBatch { model.assist = .idle }
+        check(vc.assistTabBtn.control.accessibilityPerformPress(), "smoke-tab-assist")
+        for code in ["zh-Hans", "de", "fr", "en"] {
+            AppLanguage.shared.overrideCode = code
+            for state: AssistService.State in [.idle, .connecting, .code("738204"), .starting, .active, .offline, .failed] {
+                model.assist = state
+                win.layoutIfNeeded()
+                let card = vc.assistCard
+                check(!card.view.isHidden && vc.tailscaleCard.view.isHidden && vc.directCard.view.isHidden, "smoke-assist-card")
+                check(card.titleLabel.frame.width >= card.titleLabel.intrinsicContentSize.width - 1, "smoke-assist-cut-\(code)-\(name(state))")
+                check(vc.statusPill.frame.minX >= vc.titlebarTabsContainer.frame.maxX, "smoke-assist-tabs-\(code)")
+                snapshot(win, "\(code)-\(name(state))")
+            }
+        }
+        check(vc.tailscaleTabBtn.control.accessibilityPerformPress(), "smoke-tab-ts-again")
 
         let prevConnections = model.connections
         model.connections = 1

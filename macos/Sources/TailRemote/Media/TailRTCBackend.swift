@@ -22,17 +22,19 @@ final class TailRTCBackend {
     }
 
     @MainActor
-    func makeSession() throws -> TailRTCSession {
-        try TailRTCSession(useSystemAudioCapture: useSystemAudioCapture)
+    func makeSession(link: AssistLink? = nil) throws -> TailRTCSession {
+        try TailRTCSession(useSystemAudioCapture: useSystemAudioCapture, link: link)
     }
 }
 
 final class TailRTCCallbackBox: @unchecked Sendable {
     private let lock = NSLock()
     private weak var _session: TailRTCSession?
+    let link: AssistLink?
 
-    init(session: TailRTCSession) {
+    init(session: TailRTCSession, link: AssistLink? = nil) {
         self._session = session
+        self.link = link
     }
 
     var session: TailRTCSession? {
@@ -46,6 +48,7 @@ final class TailRTCCallbackBox: @unchecked Sendable {
 
 final class TailRTCSession: @unchecked Sendable {
     let useSystemAudioCapture: Bool
+    private let link: AssistLink?
     @MainActor var hasAudio: Bool = false
 
     @MainActor var onConnected: (() -> Void)?
@@ -159,10 +162,11 @@ final class TailRTCSession: @unchecked Sendable {
     var contiguousScratch: [UInt8] = []
 
     @MainActor
-    init(useSystemAudioCapture: Bool = true) throws {
+    init(useSystemAudioCapture: Bool = true, link: AssistLink? = nil) throws {
         self.useSystemAudioCapture = useSystemAudioCapture
+        self.link = link
         var cfg = tailrtc_config_t()
-        let box = TailRTCCallbackBox(session: self)
+        let box = TailRTCCallbackBox(session: self, link: link)
         let unmanagedBox = Unmanaged.passRetained(box)
         self.callbackBox = box
         self.callbackBoxPtr = unmanagedBox
@@ -241,6 +245,12 @@ final class TailRTCSession: @unchecked Sendable {
                 session.handleDataChannelMessageFromC(payload)
             }
         }
+        if link != nil {
+            cfg.on_bulk_message = { userData, dataPtr, len in
+                guard let userData else { return }
+                Unmanaged<TailRTCCallbackBox>.fromOpaque(userData).takeUnretainedValue().link?.receive(dataPtr, len)
+            }
+        }
         cfg.max_bitrate_bps = 25_000_000
         cfg.min_bitrate_bps = 300_000
         cfg.mtu = 1200
@@ -266,13 +276,16 @@ final class TailRTCSession: @unchecked Sendable {
             $0.onFrameDropped = nil
             $0.onKeyframeRequest = nil
         }
-        if let rtc {
-            tailrtc_destroy(rtc)
-        }
         vtEncoder?.invalidateAndRelease()
-        if let ptr = callbackBoxPtr {
-            ptr.release()
+        Self.destroy(rtc, box: callbackBoxPtr, link: link)
+    }
+
+    private static func destroy(_ rtc: OpaquePointer?, box: Unmanaged<TailRTCCallbackBox>?, link: AssistLink?) {
+        let end = {
+            if let rtc { tailrtc_destroy(rtc) }
+            box?.release()
         }
+        if let link { link.close(end) } else { end() }
     }
 
     private func endPacerSessionIfNeeded() {
@@ -507,7 +520,11 @@ final class TailRTCSession: @unchecked Sendable {
             tailrtc_set_bitrate_limits(rtc, 300_000, UInt32(capBps))
         }
 
-        let (rc, answerSDP) = Self.callOfferAPI(offerSDP: options.sdp, hostIPs: options.hostIPs) { offerPtr, ips, count, buf, cap in
+        if let link {
+            await link.prepare(rtc)
+            guard !closed else { throw MediaError("Session closed.") }
+        }
+        let (rc, engineSDP) = Self.callOfferAPI(offerSDP: options.sdp, hostIPs: options.hostIPs) { offerPtr, ips, count, buf, cap in
             tailrtc_handle_offer(rtc, offerPtr, ips, count, buf, cap)
         }
         guard rc == 0 else {
@@ -575,6 +592,7 @@ final class TailRTCSession: @unchecked Sendable {
             onConnected?()
         }
 
+        let answerSDP = try await completeAnswer(engineSDP, rtc: rtc, offer: options.sdp)
         return MediaTransportAnswerResult(sdp: answerSDP, captureLimits: limits)
     }
 
@@ -584,7 +602,11 @@ final class TailRTCSession: @unchecked Sendable {
             return nil
         }
 
-        let (rc, answerSDP) = Self.callOfferAPI(offerSDP: offerSDP, hostIPs: negotiatedHostIPs) { offerPtr, ips, count, buf, cap in
+        if let link {
+            await link.prepare(activeRTC)
+            guard !closed else { return nil }
+        }
+        let (rc, engineSDP) = Self.callOfferAPI(offerSDP: offerSDP, hostIPs: negotiatedHostIPs) { offerPtr, ips, count, buf, cap in
             tailrtc_renegotiate_offer(activeRTC, offerPtr, ips, count, buf, cap)
         }
         guard rc == 0 else {
@@ -599,7 +621,17 @@ final class TailRTCSession: @unchecked Sendable {
             disableAudioPipeline()
         }
 
-        return answerSDP
+        return try await completeAnswer(engineSDP, rtc: activeRTC, offer: offerSDP)
+    }
+
+    @MainActor
+    private func completeAnswer(_ answer: String, rtc: OpaquePointer, offer: String) async throws -> String {
+        guard let link else { return answer }
+        guard !closed else { throw MediaError("Session closed.") }
+        guard let completed = await link.complete(rtc, answer: answer, offer: offer) else {
+            throw MediaError("The answer is too long.")
+        }
+        return completed
     }
 
     @MainActor
@@ -776,13 +808,9 @@ final class TailRTCSession: @unchecked Sendable {
             $0.onFrameDropped = nil
             $0.onKeyframeRequest = nil
         }
-        if let activeRTC {
-            tailrtc_destroy(activeRTC)
-        }
-        if let ptr = callbackBoxPtr {
-            callbackBoxPtr = nil
-            callbackBox = nil
-            ptr.release()
-        }
+        let box = callbackBoxPtr
+        callbackBoxPtr = nil
+        callbackBox = nil
+        Self.destroy(activeRTC, box: box, link: link)
     }
 }

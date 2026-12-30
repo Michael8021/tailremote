@@ -192,7 +192,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/get": // Short enough to read out.
-		s.servePage(w, r, "get.html")
+		// The person who needs help opens this on their own computer.
+		w.Header().Set("Vary", "User-Agent")
+		page, system := "get.html", r.URL.Query().Get("for")
+		if system == "mac" || (system == "" && strings.Contains(r.UserAgent(), "Macintosh")) {
+			page = "get-mac.html"
+		}
+		s.servePage(w, r, page)
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		s.serveAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/assist/"):
