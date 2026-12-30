@@ -83,6 +83,7 @@ static void loss_controller_update(tailrtc_bwe_t *bwe, int64_t now_us, uint32_t 
                 bwe->rate_state = 2; /* DECREASE */
                 bwe->last_decrease_us = now_us;
                 bwe->last_loss_decrease_us = now_us;
+                cap_back_off(bwe); /* a router with a short queue drops first */
             }
         } else if (loss_rate < 0.02) {
             if (bwe->qdelay_ms < 30.0) {

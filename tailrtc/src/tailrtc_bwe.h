@@ -127,6 +127,13 @@ typedef struct tailrtc_bwe_s {
     uint32_t link_run_bytes; /* 0 = no run */
     int64_t link_run_us;
 
+    /* Capacity of the path (bwe/capacity.h) */
+    double cap_bps;    /* 0 = not known */
+    double cap_calm_s; /* sending time since it was last full */
+    double cap_wait_s; /* calm time after which the target passes it */
+    int64_t cap_queue_since_us;
+    int64_t cap_last_us;
+
     /* Relative one-way queuing delay tracker (2-bucket windowed min-OWD) */
     int has_owd;
     int64_t path_since_us;
@@ -179,6 +186,8 @@ typedef struct tailrtc_bwe_s {
 
 void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
 void tailrtc_bwe_forget_link(tailrtc_bwe_t *bwe);
+/* How fast frames may leave on a path that has been full; 0 if none has. */
+double tailrtc_bwe_max_pace(const tailrtc_bwe_t *bwe);
 void tailrtc_bwe_on_path_change(tailrtc_bwe_t *bwe, int64_t now_us);
 void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
 void tailrtc_bwe_on_rtt(tailrtc_bwe_t *bwe, double rtt_ms, int64_t now_us);

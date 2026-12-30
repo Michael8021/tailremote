@@ -133,7 +133,8 @@ static void update_drain_rate(tailrtc_t *rtc, uint32_t queued_packets, uint64_t 
 static int is_clean_lan_path(const tailrtc_t *rtc, uint64_t now_us)
 {
     double base_rtt = (rtc->bwe.min_rtt_ms > 0.0) ? rtc->bwe.min_rtt_ms : rtc->io_rtt_ms;
-    return (base_rtt < 15.0 && !is_path_impaired(rtc, now_us));
+    /* A path that has been full is not one that takes anything at once. */
+    return (base_rtt < 15.0 && rtc->bwe.cap_bps <= 0.0 && !is_path_impaired(rtc, now_us));
 }
 
 /* The bounds in every video packet stay 0/0: show a frame when it arrives.
@@ -172,6 +173,8 @@ static void compute_pacer_params(const tailrtc_t *rtc,
                                     : 240000000.0;
     }
     if (!clean_lan && pacing_bps < rtc->pacer_drain_bps) pacing_bps = rtc->pacer_drain_bps;
+    double max_pace = tailrtc_bwe_max_pace(&rtc->bwe);
+    if (max_pace > 0.0 && pacing_bps > max_pace) pacing_bps = max_pace;
     if (pacing_bps < pacing_floor) pacing_bps = pacing_floor;
     double max_burst_bytes;
     double max_debt_bytes;

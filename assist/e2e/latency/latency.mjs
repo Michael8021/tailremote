@@ -13,7 +13,7 @@ const D = Number(seconds) * 1000;
 const lan = Object.values(networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address)).address;
 // delay and jitter one way in ms; hold: stalls per second that keep every packet for lo to hi ms, as
 // Wi-Fi does; rate in Mbps with a queue in bytes. fill: the picture uses all of the
-// bitrate it may. limit, p90: in ms, generous for slow machines.
+// bitrate it may, always or in moves with rests between. limit, p90: in ms, generous for slow machines.
 const networks = {
   lan: { delay: 0.5, limit: 25 },
   wifi: { delay: 5, jitter: 3, hold: 2, lo: 60, hi: 100, limit: 35 },
@@ -21,7 +21,8 @@ const networks = {
   wan: { delay: 30, jitter: 10, limit: 65 },
   lossy: { delay: 40, jitter: 5, loss: 0.01, limit: 85, p90: 95 },
   slow: { delay: 12, rate: 8, queue: 100000, limit: 45 },
-  full: { delay: 12, rate: 10, queue: 200000, fill: true, limit: 80 },
+  full: { delay: 12, rate: 10, queue: 200000, fill: 'fill', limit: 80, p90: 90 },
+  moves: { delay: 7, rate: 20, queue: 300000, fill: 'moves', limit: 45, p90: 80 },
 };
 
 const server = createServer((q, r) => {
@@ -88,7 +89,7 @@ async function measure(net) {
     await gathered;
     return pc.localDescription.sdp;
   });
-  const host = spawn(bin, [lan, video, ...(net.fill ? ['fill'] : [])], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const host = spawn(bin, [lan, video, ...(net.fill ? [net.fill] : [])], { stdio: ['pipe', 'pipe', 'inherit'] });
   let out = '';
   host.stdout.on('data', (d) => { out += d; });
   // Without the page's own addresses the host can only answer through the proxy.

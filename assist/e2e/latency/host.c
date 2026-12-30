@@ -1,6 +1,7 @@
 /* Test host for latency.mjs: the real engine with video and sound. One offer on stdin; the answer,
- * a NUL and its start time in ms on stdout.  usage: host <ip> <h264 with access unit delimiters> [fill]
- * fill: every frame gets as large as an encoder at the target bitrate would make it. */
+ * a NUL and its start time in ms on stdout.  usage: host <ip> <h264 with access unit delimiters> [fill|moves]
+ * fill: every frame gets as large as an encoder at the target bitrate would make it.
+ * moves: the same for 2 s, then 2 s of rest that starts with one large sharp frame. */
 #include "tailrtc.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -78,6 +79,10 @@ int main(int argc, char **argv) {
         if (!st.connected) continue;
         if (!sending) sending = pthread_create(&sound, NULL, send_sound, NULL) == 0;
         if (want_key) { want_key = 0; i = 0; }
+        static int resting;
+        int rest = argc == 4 && argv[3][0] == 'm' && (long)(now_ms() - started) % 4000 >= 2000;
+        if (!rest) resting = 0;
+        else if (resting++ % 15) continue; /* 4 frames a second */
         tailrtc_video_frame_t frame = {0};
         frame.codec = TAILRTC_CODEC_H264;
         frame.data = data + au[i];
@@ -86,6 +91,7 @@ int main(int argc, char **argv) {
         static uint8_t filled[2000000];
         if (!target) target = st.target_bitrate_bps;
         size_t want = (size_t)(target / 8.0 / 60) * (i == 0 ? 4 : 1);
+        if (rest) want = resting == 1 ? 300000 : 0;
         if (argc == 4 && want > frame.len + 6 && want <= sizeof(filled)) {
             static const uint8_t filler[] = {0, 0, 0, 1, 12}; /* a unit that decoders skip */
             memcpy(filled, frame.data, frame.len);

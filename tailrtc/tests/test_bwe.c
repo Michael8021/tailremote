@@ -947,6 +947,9 @@ typedef struct {
     uint32_t phase2_lost_pkts;
 } wan_sim_res_t;
 
+static double sim_rest_sec;       /* phase 2: move and rest in turn, this long each */
+static double sim_phase2_cap_bps; /* phase 2: another link speed */
+
 static void run_two_phase_link_sim(double rtt_ms,
                                    double cap_bps,
                                    double queue_max_ms,
@@ -1005,6 +1008,8 @@ static void run_two_phase_link_sim(double rtt_ms,
 
         int in_p2 = (f >= p1_frames);
         double demand = in_p2 ? phase2_demand_bps : phase1_demand_bps;
+        if (in_p2 && sim_phase2_cap_bps > 0.0) cap_bps = sim_phase2_cap_bps;
+        if (in_p2 && sim_rest_sec > 0.0 && (int)((f - p1_frames) / 60.0 / sim_rest_sec) % 2 == 0) demand = 100000.0;
         double send_bps = (demand < (double)bwe.target_bps) ? demand : (double)bwe.target_bps;
         byte_credit += send_bps * ((double)frame_us / 1e6) / 8.0;
         uint32_t frame_bytes = (uint32_t)byte_credit;
@@ -1215,6 +1220,26 @@ static void test_wan_app_limited_burst_and_lan_ramp(void)
     CHECK(lan.phase2_end_target_bps >= 50000000u);
 }
 
+static void test_capacity_is_learned_and_left(void)
+{
+    /* A pause must not bring back more than the link takes. */
+    wan_sim_res_t moves;
+    sim_rest_sec = 2.0;
+    run_two_phase_link_sim(14.0, 20000000.0, 300.0, 25000000u, 6.0, 60000000.0, 24.0, 60000000.0, &moves);
+    sim_rest_sec = 0.0;
+    CHECK(moves.phase2_lost_pkts == 0u);
+    CHECK(moves.phase2_peak_q_ms < 70.0);
+    CHECK(moves.phase2_end_target_bps >= 14000000u);
+
+    /* A link that became faster is found. */
+    wan_sim_res_t faster;
+    sim_phase2_cap_bps = 20000000.0;
+    run_two_phase_link_sim(14.0, 5000000.0, 300.0, 25000000u, 8.0, 60000000.0, 15.0, 60000000.0, &faster);
+    sim_phase2_cap_bps = 0.0;
+    CHECK(faster.phase1_end_target_bps <= 6500000u);
+    CHECK(faster.phase2_end_target_bps >= 14000000u);
+}
+
 int main(void)
 {
     test_twcc_malformed_and_truncated();
@@ -1231,6 +1256,7 @@ int main(void)
     test_semi_idle_slow_204_to_200_bottleneck();
     test_initial_rtt_bwe_start();
     test_wan_app_limited_burst_and_lan_ramp();
+    test_capacity_is_learned_and_left();
     printf("test_bwe: PASS\n");
     return 0;
 }

@@ -9,6 +9,7 @@
 #include "bwe/rate.h"
 #include "bwe/trend.h"
 #include "bwe/owd.h"
+#include "bwe/capacity.h"
 #include "bwe/loss.h"
 
 void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps)
@@ -183,6 +184,12 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
     if (dt_sec < 0.0) dt_sec = 0.0;
     if (dt_sec > 1.0) dt_sec = 1.0;
     double wan_t = bwe_wan_factor(bwe);
+    if (cap_update(bwe, now_us)) {
+        double back = cap_limit(bwe);
+        if (back < (double)bwe->delay_target_bps) {
+            bwe->delay_target_bps = clamp_u32(back, bwe->min_bps, bwe->max_bps);
+        }
+    }
 
     int idle_alr = bwe_is_idle_alr(bwe);
     if (bwe_is_low_idle(bwe)) {
@@ -423,6 +430,10 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
                     : (double)bwe->delay_target_bps;
             }
         }
+        double limit = cap_limit(bwe);
+        if (next_bps > limit) {
+            next_bps = limit; /* also down, after a pause that let it grow */
+        }
         bwe->delay_target_bps = clamp_u32(next_bps, bwe->min_bps, bwe->max_bps);
         bwe->last_rate_update_us = now_us;
     }
@@ -448,6 +459,11 @@ static void link_run_finish(tailrtc_bwe_t *bwe)
     bwe->link_run_bytes = 0;
 }
 
+double tailrtc_bwe_max_pace(const tailrtc_bwe_t *bwe)
+{
+    return cap_pace(bwe);
+}
+
 /* The delay of the old path says nothing about a queue on the new one. */
 void tailrtc_bwe_on_path_change(tailrtc_bwe_t *bwe, int64_t now_us)
 {
@@ -455,6 +471,8 @@ void tailrtc_bwe_on_path_change(tailrtc_bwe_t *bwe, int64_t now_us)
     bwe->has_owd = 0;
     bwe->last_min_q_ms = 0.0;
     bwe->qdelay_ms = 0.0;
+    bwe->cap_bps = 0.0;
+    bwe->cap_queue_since_us = 0;
     tailrtc_bwe_forget_link(bwe);
 }
 
