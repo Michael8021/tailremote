@@ -21,8 +21,11 @@ std::wstring replaceOlderDownloads();
 bool placeStandingCopy();
 // Brings the standing copy, and the service that runs it, to the version of this exe.
 void refreshStandingCopy();
-// Windows skips programs that ask for administrator rights in the Run key, so this is a scheduled task.
+// The Run key cannot give a program administrator rights, so this is a scheduled task. The installed app
+// starts from where it is, as only administrators can write there.
 bool loginTask();
+// Starts the app the way it starts at login: with administrator rights, and without a prompt.
+bool runLoginTask();
 bool setLoginTask(bool on);
 // The task and the copy, except the exe that is running.
 void removeStandingCopy();

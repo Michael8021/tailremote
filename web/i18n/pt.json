@@ -97,7 +97,7 @@
   "panel.on": "Ligado",
   "panel.sendCad": "Enviar Ctrl+Alt+Del",
   "sas.requiresUnlock": "Ative o Desbloqueio Remoto no app TailRemote para Windows para enviar Ctrl+Alt+Del.",
-  "input.blockedAdmin": "Esta janela de administrador não pode ser controlada remotamente.",
+  "input.blockedAdmin": "Essa janela de administrador não pode ser controlada remotamente. De volta à área de trabalho.",
   "input.blockedSecure": "Alguém precisa confirmar ou desbloquear no outro computador.",
   "panel.advanced": "Avançado e diagnóstico",
   "panel.swapCtrlCmd": "Trocar Ctrl / Cmd",

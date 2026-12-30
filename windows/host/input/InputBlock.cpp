@@ -68,6 +68,7 @@ InputBlock inputBlock() {
     if (!desktop) return GetLastError() == ERROR_ACCESS_DENIED ? InputBlock::SecureDesktop : InputBlock::None;
     CloseDesktop(desktop);
     static const DWORD own = integrityLevel(GetCurrentProcess());
+    if (own >= DWORD(SECURITY_MANDATORY_SYSTEM_RID)) return InputBlock::None; // Remote unlock: nothing is out of reach.
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;

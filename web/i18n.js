@@ -116,7 +116,7 @@ const EN_DICT = {
   "panel.on": "On",
   "panel.sendCad": "Send Ctrl+Alt+Del",
   "sas.requiresUnlock": "Enable Remote Unlock in the Windows TailRemote app to send Ctrl+Alt+Del.",
-  "input.blockedAdmin": "This administrator window can't be controlled remotely.",
+  "input.blockedAdmin": "That administrator window can't be controlled remotely. Back to the desktop.",
   "input.blockedSecure": "Someone has to confirm or unlock on the other computer.",
   "panel.advanced": "Advanced & diagnostics",
   "panel.swapCtrlCmd": "Swap Ctrl / Cmd",

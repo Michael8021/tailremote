@@ -54,6 +54,16 @@ bool launchTrayInActiveUserSession(const std::wstring &app, const std::wstring &
     HANDLE userToken = nullptr;
     if (!WTSQueryUserToken(sessionId, &userToken)) return false;
 
+    // The app has administrator rights wherever the person has them, and asking again would only be in the way.
+    TOKEN_ELEVATION_TYPE type = TokenElevationTypeDefault;
+    TOKEN_LINKED_TOKEN full{};
+    DWORD size = 0;
+    if (GetTokenInformation(userToken, TokenElevationType, &type, sizeof(type), &size) && type == TokenElevationTypeLimited &&
+        GetTokenInformation(userToken, TokenLinkedToken, &full, sizeof(full), &size)) {
+        CloseHandle(userToken);
+        userToken = full.LinkedToken;
+    }
+
     LPVOID envBlock = nullptr;
     const BOOL hasEnv = CreateEnvironmentBlock(&envBlock, userToken, FALSE);
 

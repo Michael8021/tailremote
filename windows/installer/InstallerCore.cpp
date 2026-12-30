@@ -503,7 +503,8 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
 
     auto hostExe = fs::join(targetDir, L"TailRemote.exe");
     tv::ensureFirewallRules(hostExe);
-    tv::removeStandingCopy(); // Of the single exe, which would start by itself as well.
+    // Of the single exe, which would start by itself as well. Without it the login task is the installed app's.
+    if (fs::exists(tv::standingExe())) tv::removeStandingCopy();
 
     // Start Menu shortcut (always) + optional Desktop shortcut & system PATH
     createStartMenuShortcut(hostExe);
@@ -532,6 +533,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
              L"\"" + hostExe + L"\" --setup --uninstall /VERYSILENT");
     setRegDw(HKEY_LOCAL_MACHINE, kUninstKey, L"NoModify", 1);
     setRegDw(HKEY_LOCAL_MACHINE, kUninstKey, L"NoRepair", 1);
+    runHidden(hostExe, L"\"" + hostExe + L"\" --login-item", 15000); // The app sees to it as well when it is opened.
 
     if (installService) {
         DWORD svcCode = 1, launchErr = 0;
@@ -579,6 +581,7 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
         runHidden(hostExe, L"\"" + hostExe + L"\" --uninstall-service", 15000);
     }
     stopRunningInstances();
+    tv::setLoginTask(false);
     tv::removeFirewallRules();
 
     removeShortcuts();

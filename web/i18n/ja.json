@@ -97,7 +97,7 @@
   "panel.on": "オン",
   "panel.sendCad": "Ctrl+Alt+Del を送信",
   "sas.requiresUnlock": "Ctrl+Alt+Del を送信するには、Windows 版 TailRemote アプリでリモートロック解除を有効にしてください。",
-  "input.blockedAdmin": "管理者権限のウィンドウはリモート操作できません。",
+  "input.blockedAdmin": "管理者権限のウィンドウはリモート操作できないため、デスクトップに戻りました。",
   "input.blockedSecure": "相手の PC で確認またはロック解除が必要です。",
   "panel.advanced": "詳細と診断",
   "panel.swapCtrlCmd": "Ctrl / Cmd を入替",

@@ -180,6 +180,27 @@ try {
         }
         Invoke-Setup $Setup '/VERYSILENT', '--open-panel', '--no-remote-unlock'
         Stop-App $installed
+        function Test-InstalledTask {
+            $task = Get-Task
+            $task -and $task.Actions[0].Execute -eq $installed -and $task.Actions[0].Arguments -eq '--tray' -and $task.Principal.RunLevel -eq 'Highest'
+        }
+        if (!(Test-InstalledTask)) { throw 'The installed app does not start at login with administrator rights' }
+        # Earlier versions started from the Run key.
+        $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        Unregister-ScheduledTask TailRemote -Confirm:$false
+        Set-ItemProperty $run TailRemote "`"$installed`" --tray"
+        Start-Process -FilePath $installed
+        [void](Wait-Window 'TailRemote.NativePanel' $installed)
+        Wait-For 'the Run key to become a task' { (Test-InstalledTask) -and !(Get-ItemProperty $run).TailRemote }
+        Press Login
+        Wait-For 'the login task to go' { !(Get-Task) }
+        Start-Sleep 3 # The window notices.
+        Press Login
+        Wait-For 'the login task to come back' { Test-InstalledTask }
+        Stop-App $installed
+        Start-ScheduledTask TailRemote # As at login.
+        [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemoteHost' $installed), 0x8003, [IntPtr]::Zero, [IntPtr]::Zero)
+        Stop-App $installed
         $released = (Get-FileHash -LiteralPath $installed).Hash
         Save-Older $installed $installed
         Set-Server $installed
@@ -187,8 +208,10 @@ try {
         [void](Wait-Window 'TailRemote.NativePanel' $installed)
         Update-App
         Wait-For 'the update of the installed app' { (Get-FileHash -LiteralPath $installed -ErrorAction Ignore).Hash -eq $released }
+        if (!(Test-InstalledTask)) { throw 'The update lost the login task' }
         Stop-App $installed
         Invoke-Setup $installed '--setup', '--uninstall', '/VERYSILENT'
+        if (Get-Task) { throw 'Uninstalling left the login task' }
     } finally { Stop-Process $server }
     Start-Process -FilePath $older
     [void](Wait-Window 'TailRemote.NativePanel' $older)

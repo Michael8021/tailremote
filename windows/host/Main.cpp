@@ -431,6 +431,42 @@ void deleteOwnExe(bool folderToo) {
     CloseHandle(pi.hProcess);
 }
 
+// Whether Windows would give this process administrator rights if asked.
+bool canElevate() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION_TYPE type = TokenElevationTypeDefault;
+    DWORD size = 0;
+    const bool limited = GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size) &&
+                         type == TokenElevationTypeLimited;
+    CloseHandle(token);
+    return limited;
+}
+
+// The installed app has administrator rights like the single exe. Its manifest does not ask for them, because
+// the command line and the installer are the same exe and must not prompt. Returns whether another process
+// does the work of this one.
+bool handOverToElevated(bool openPanel) {
+    if (tv::isSingleExe() || !canElevate() || !tv::updater::isInstalledBuild()) return false;
+    if (FindWindowW(L"TailRemoteHost", nullptr)) return false; // This one only has the running app open its window.
+    if (tv::runLoginTask()) {
+        const ULONGLONG deadline = GetTickCount64() + 10000;
+        while (!FindWindowW(L"TailRemoteHost", nullptr) && GetTickCount64() < deadline) Sleep(50);
+        if (FindWindowW(L"TailRemoteHost", nullptr)) {
+            if (openPanel) requestOpenPanelOnExistingTray();
+            return true;
+        }
+    }
+    if (!openPanel) return false; // Nobody may be there to answer a prompt.
+    const auto exe = tv::executablePath();
+    SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.fMask = SEE_MASK_NOASYNC;
+    sei.lpVerb = L"runas";
+    sei.lpFile = exe.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&sei) || GetLastError() == ERROR_CANCELLED;
+}
+
 void startApp(const std::wstring& exe, const std::wstring& args) {
     SHELLEXECUTEINFOW sei{sizeof(sei)};
     sei.fMask = SEE_MASK_NOASYNC;
@@ -579,6 +615,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     if (arg == L"--uninstall-service") return tv::uninstallService();
     if (arg == L"--start-service") return tv::startService();
     if (arg == L"--request-start-service") return tv::requestStartService();
+    if (arg == L"--login-item") {
+        if (tv::updater::isInstalledBuild()) tv::ensureDefaultLaunchAtLogin();
+        return 0;
+    }
     if (arg == L"--host") {
         tv::allowHighTimerResolution();
         HANDLE single = CreateMutexW(nullptr, FALSE, L"Global\\TailRemote.Host");
@@ -605,6 +645,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         return result;
     }
 
+    if (handOverToElevated(arg != L"--tray")) return 0;
     if (arg != L"--tray" && tv::isSingleExe()) {
         replaceOlderSingleExe();
         tv::refreshStandingCopy();
@@ -647,6 +688,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         if (hostSingle) CloseHandle(hostSingle);
         return 1;
     }
+    // Programs without administrator rights, such as the shortcut and the command line, may still ask for these.
+    for (const UINT allowed : {msgOpenPanel, UINT(WM_CLOSE)}) ChangeWindowMessageFilterEx(window, allowed, MSGFLT_ALLOW, nullptr);
     icon.hWnd = window; icon.uID = 1; icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     icon.uCallbackMessage = tray; icon.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
     wcscpy_s(icon.szTip,L"TailRemote");

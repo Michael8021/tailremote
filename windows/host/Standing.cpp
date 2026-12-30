@@ -62,13 +62,28 @@ std::wstring personSid() {
     return sid == L"S-1-5-18" ? std::wstring{} : sid;
 }
 
-bool readLoginTask() {
-    ComScope com;
+ComPtr<IRegisteredTask> enabledTask() {
     ComPtr<IRegisteredTask> task;
     VARIANT_BOOL enabled = VARIANT_FALSE;
     auto folder = taskFolder();
-    return folder && SUCCEEDED(folder->GetTask(Text(kTaskName).value, &task)) &&
-           SUCCEEDED(task->get_Enabled(&enabled)) && enabled != VARIANT_FALSE;
+    if (!folder || FAILED(folder->GetTask(Text(kTaskName).value, &task)) ||
+        FAILED(task->get_Enabled(&enabled)) || enabled == VARIANT_FALSE) return {};
+    return task;
+}
+
+bool readLoginTask() {
+    ComScope com;
+    return enabledTask() != nullptr;
+}
+
+std::wstring xmlText(const std::wstring& s) {
+    std::wstring out;
+    for (const wchar_t c : s) {
+        if (c == L'&') out += L"&amp;";
+        else if (c == L'<') out += L"&lt;";
+        else out.push_back(c);
+    }
+    return out;
 }
 
 // The new file belongs to the folder it is in, and not to the internet it came from.
@@ -99,8 +114,14 @@ bool isDownloadName(const std::wstring& name) {
                               number.find_first_not_of(L"0123456789", 2) == number.size() - 1);
 }
 
-// The panel asks every two seconds.
+// The panel asks every two seconds. With remote unlock the window and the host are two processes, and
+// either may change the task, so what was read does not count for long.
 std::atomic_int taskState = -1;
+std::atomic<ULONGLONG> taskReadAt = 0;
+void rememberTask(bool on) {
+    taskState = on;
+    taskReadAt = GetTickCount64();
+}
 } // namespace
 
 std::wstring standingExe() {
@@ -188,9 +209,16 @@ void refreshStandingCopy() {
 }
 
 bool loginTask() {
-    int state = taskState.load();
-    if (state < 0) taskState = state = readLoginTask();
-    return state == 1;
+    if (taskState < 0 || GetTickCount64() - taskReadAt > 10000) rememberTask(readLoginTask());
+    return taskState == 1;
+}
+
+bool runLoginTask() {
+    ComScope com;
+    const auto task = enabledTask();
+    const VARIANT none{};
+    ComPtr<IRunningTask> running;
+    return task && SUCCEEDED(task->Run(none, &running));
 }
 
 bool setLoginTask(bool on) {
@@ -200,11 +228,12 @@ bool setLoginTask(bool on) {
     if (!on) {
         const HRESULT hr = folder->DeleteTask(Text(kTaskName).value, 0);
         if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return false;
-        taskState = 0;
+        rememberTask(false);
         return true;
     }
     const auto sid = personSid();
-    if (sid.empty() || !placeStandingCopy()) return false;
+    const auto exe = isSingleExe() ? standingExe() : executablePath();
+    if (sid.empty() || !(isSingleExe() ? placeStandingCopy() : fs::isTrustedServiceExecutable(exe))) return false;
     // By default a task gets a low priority, does not run on battery and is ended after three days.
     const std::wstring xml =
         L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>"
@@ -216,13 +245,13 @@ bool setLoginTask(bool on) {
         L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
         L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
         L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>"
-        L"<Actions Context=\"Author\"><Exec><Command>" + standingExe() + L"</Command>"
+        L"<Actions Context=\"Author\"><Exec><Command>" + xmlText(exe) + L"</Command>"
         L"<Arguments>--tray</Arguments></Exec></Actions></Task>";
     const VARIANT none{};
     ComPtr<IRegisteredTask> task;
     if (FAILED(folder->RegisterTask(Text(kTaskName).value, Text(xml).value, TASK_CREATE_OR_UPDATE, none, none,
                                     TASK_LOGON_INTERACTIVE_TOKEN, none, &task))) return false;
-    taskState = 1;
+    rememberTask(true);
     return true;
 }
 

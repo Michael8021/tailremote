@@ -12,6 +12,7 @@
 #include "TailHTTP.h"
 #include "Tailnet.h"
 #include "WinFs.h"
+#include "updater/Updater.h"
 
 namespace tv {
 namespace {
@@ -79,7 +80,20 @@ void markLoginItemConfigured() {
 }
 }
 // Without an administrator account the single exe starts from the Run key like any other program.
-static bool usesLoginTask() { return isSingleExe() && fs::isCurrentProcessElevated(); }
+static bool usesLoginTask() {
+    static const bool uses = fs::isCurrentProcessElevated() &&
+        (isSingleExe() || (updater::isInstalledBuild() && fs::isTrustedServiceExecutable(executablePath())));
+    return uses;
+}
+
+// Turned off in the Task Manager or the Windows settings, which keep that next to the Run key.
+static bool runEntryDisabled() {
+    auto hive = openActiveUserHive(KEY_QUERY_VALUE);
+    BYTE state[12]{};
+    DWORD size = sizeof(state);
+    return RegGetValueW(hive.key, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+                        L"TailRemote", RRF_RT_REG_BINARY, nullptr, state, &size) == ERROR_SUCCESS && (state[0] & 1);
+}
 
 bool launchAtLogin() {
     if (usesLoginTask()) return loginTask();
@@ -87,6 +101,13 @@ bool launchAtLogin() {
     return !cmd.empty() && _wcsicmp(read(run, L"TailRemote").c_str(), cmd.c_str()) == 0;
 }
 void ensureDefaultLaunchAtLogin() {
+    const bool task = usesLoginTask();
+    // Fork: earlier versions of the installed app started from the Run key, without administrator rights.
+    if (task && !read(run, L"TailRemote").empty()) {
+        if (!runEntryDisabled() && !setLoginTask(true)) return;
+        removeValue(run, L"TailRemote");
+        markLoginItemConfigured();
+    }
     auto hive = openActiveUserHive(KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY);
     DWORD configured = 0, size = sizeof(configured);
     if (RegGetValueW(hive.key, appUserKey, configuredLoginVal, RRF_RT_REG_DWORD,
@@ -95,7 +116,7 @@ void ensureDefaultLaunchAtLogin() {
     }
     auto cmd = loginCommand();
     if (cmd.empty()) return;
-    if (launchAtLogin() || save(run, L"TailRemote", cmd)) {
+    if (launchAtLogin() || (task ? setLoginTask(true) : save(run, L"TailRemote", cmd))) {
         DWORD one = 1;
         RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
     }
