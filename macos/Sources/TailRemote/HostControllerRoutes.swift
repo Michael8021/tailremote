@@ -74,7 +74,7 @@ extension HostController {
             "displays": displays.list(),
             "codecs": media.supportedCodecs, "localSettings": req.local,
             // An update would end the session, and is not the helper's to decide.
-            "update": assisting ? ["state": "idle"] : AppUpdater.shared.remoteStatusPayload(),
+            "update": assisting ? ["state": "idle"] as [String: Any] : AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]
