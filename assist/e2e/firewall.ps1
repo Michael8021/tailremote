@@ -77,6 +77,23 @@ try {
     [void][Assist.Window]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'The app did not quit' }
     if (Find-AssistRule) { throw 'The rule is still there after quitting' }
+    # Uninstalling leaves nothing, whatever the folder is called.
+    $gone = Join-Path (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'A & B %TEMP% ^ (1)!')).FullName 'TailRemote (1).exe'
+    Copy-Item -LiteralPath $target -Destination $gone
+    $p = Start-Process -FilePath $gone -PassThru
+    $h = Wait-Window 'TailRemoteHost' $gone
+    [void](Wait-Window 'TailRemote.NativePanel' $gone)
+    Start-Sleep 2
+    if (!(Test-Path "$env:ProgramData\TailRemote")) { throw 'No settings to clear, so this proves nothing' }
+    [void][Assist.Window]::PostMessageW($h, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'The app did not quit' }
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Test-Path -LiteralPath $gone) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    foreach ($left in $gone, "$env:ProgramData\TailRemote", "$env:LOCALAPPDATA\TailRemote", 'HKCU:\Software\TailRemote') {
+        if (Test-Path -LiteralPath $left) { throw "Left behind: $left" }
+    }
+    if (!(Test-Path -LiteralPath $target)) { throw 'It deleted another exe' }
+    Write-Host 'Verified taking over from an older exe, quitting and uninstalling'
 } finally {
     if (Find-AssistRule) { $policy.Rules.Remove($name) }
 }

@@ -34,12 +34,13 @@ int runInstaller(HINSTANCE instance, int show);
 namespace {
 std::atomic_bool quitting = false;
 std::atomic_bool quitRequested = false;
-bool clearRequested = false;
+bool uninstallRequested = false;
 HANDLE stopEvent = nullptr;
 NOTIFYICONDATAW icon{sizeof(icon)};
 constexpr UINT tray = WM_APP + 1;
 constexpr UINT msgStartupWarning = WM_APP + 2;
 constexpr UINT msgOpenPanel = WM_APP + 3;
+constexpr UINT msgUninstall = WM_APP + 4;
 constexpr wchar_t kPanelWindowClass[] = L"TailRemote.NativePanel";
 constexpr wchar_t kPanelPortProp[] = L"TailRemote.ApiPort";
 UINT taskbarCreatedMsg = 0;
@@ -401,6 +402,42 @@ void replaceOlderSingleExe() {
     while (isPanelMutexPresent(trayApiPort()) && GetTickCount64() < deadline) Sleep(25);
 }
 
+void quitApp(HWND window) {
+    if (!IsWindow(window)) return;
+    {
+        std::lock_guard lock(panelLaunchMutex);
+        quitting = true;
+        quitRequested = true;
+    }
+    if (stopEvent) SetEvent(stopEvent);
+    closeOpenPanelsForPort(trayApiPort(), quitClosedPanelPids);
+    DestroyWindow(window);
+}
+
+// An installed copy shares the settings and has its own uninstaller.
+bool canUninstall() {
+    return tv::isSingleExe() && !tv::serviceInstalled() &&
+           RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\TailRemote", L"InstallLocation", RRF_RT_REG_SZ,
+                        nullptr, nullptr, nullptr) != ERROR_SUCCESS;
+}
+
+// A running exe cannot delete itself, so a hidden command prompt does it once this process is gone.
+// The path goes in a variable: a folder name may hold characters that mean something to it.
+void deleteOwnExe() {
+    const std::wstring exe = tv::executablePath();
+    wchar_t system[MAX_PATH]{};
+    if (exe.empty() || !GetSystemDirectoryW(system, MAX_PATH)) return;
+    SetEnvironmentVariableW(L"TAILREMOTE_EXE", exe.c_str());
+    const std::wstring cmd = std::wstring(system) + L"\\cmd.exe";
+    std::wstring line = L"\"" + cmd + L"\" /d /v:on /s /c \"for /l %i in (1,1,30) do @if exist \"!TAILREMOTE_EXE!\" "
+                        L"(del /f /q \"!TAILREMOTE_EXE!\" & ping -n 2 127.0.0.1)\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(cmd.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, system, &si, &pi)) return;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (taskbarCreatedMsg && msg == taskbarCreatedMsg) {
         Shell_NotifyIconW(NIM_ADD, &icon);
@@ -435,11 +472,8 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 2, tv::i18n::tr(lang, tv::i18n::Key::TrayQuit).c_str());
-        // An installed copy shares the settings and has its own uninstaller.
-        if (tv::isSingleExe() && !tv::serviceInstalled() &&
-            RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\TailRemote", L"InstallLocation", RRF_RT_REG_SZ,
-                         nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
-            AppendMenuW(menu, MF_STRING, 4, tv::assist::text(lang, tv::assist::Text::Clear).c_str());
+        if (canUninstall()) {
+            AppendMenuW(menu, MF_STRING, 4, tv::assist::text(lang, tv::assist::Text::Uninstall).c_str());
         }
         POINT pt{}; GetCursorPos(&pt); SetForegroundWindow(window);
         auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, window, nullptr);
@@ -451,17 +485,16 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
                                   cachedUpdate.state == "installing";
             panel(inFlight ? nullptr : L"--check-updates");
         }
-        if ((choice == 2 || choice == 4) && IsWindow(window)) {
-            clearRequested = choice == 4;
-            {
-                std::lock_guard lock(panelLaunchMutex);
-                quitting = true;
-                quitRequested = true;
-            }
-            if (stopEvent) SetEvent(stopEvent);
-            closeOpenPanelsForPort(trayApiPort(), quitClosedPanelPids);
-            DestroyWindow(window);
+        if (choice == 4 && MessageBoxW(window, tv::assist::text(lang, tv::assist::Text::AskUninstall).c_str(), L"TailRemote",
+                                       MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) == IDOK) {
+            SendMessageW(window, msgUninstall, 0, 0);
         }
+        if (choice == 2) quitApp(window);
+        return 0;
+    }
+    if (msg == msgUninstall && canUninstall()) {
+        uninstallRequested = true;
+        quitApp(window);
         return 0;
     }
     if (msg == WM_DESTROY) {
@@ -659,9 +692,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         CloseHandle(stopEvent);
         stopEvent = nullptr;
     }
-    if (clearRequested) tv::clearUserData();
+    if (uninstallRequested) tv::clearUserData();
     else if (tv::isSingleExe()) tv::removeAssistRule();
     CloseHandle(traySingle);
     if (hostSingle) CloseHandle(hostSingle);
+    if (uninstallRequested) deleteOwnExe();
     return result;
 }

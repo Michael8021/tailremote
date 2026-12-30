@@ -11,7 +11,7 @@ namespace tv::assist {
 // False when the build names no relay (TAILREMOTE_ASSIST_SERVER); the feature is then absent.
 bool configured();
 
-enum class Text { Tab, Title, GetCode, Connecting, Copy, Active, End, Offline, Failed, Clear };
+enum class Text { Tab, Title, GetCode, Connecting, Copy, Active, End, Offline, Failed, Uninstall, AskUninstall };
 std::wstring text(std::string_view language, Text id);
 
 // Only the local panel can reach it, through GET and POST /api/assist.
