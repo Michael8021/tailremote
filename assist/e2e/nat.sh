@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The end to end test across simulated routers (Linux, root):
 #   nat.sh <relay> <devhost> <enginehost> <h264> <chromium>
+# With LATENCY set, it measures how long frames take through the relay instead.
 # Each case has a viewer and a host behind a router of their own, and the relay between them.
 #   cone: an ordinary home router    strict: gives every destination another port    noudp: drops UDP
 #   proxied: cone toward the relay, strict toward everyone else
@@ -10,6 +11,21 @@ here=$(cd "$(dirname "$0")" && pwd)
 relay=$1 devhost=$2 engine=$3 video=$4 chromium=$5
 work=$(mktemp -d)
 public=203.0.113.1 other=203.0.113.2
+
+# So that it can run again on the same machine.
+clean() {
+  local n
+  for n in $(ip netns list | grep -oE '^[vh][0-9]+(-nat)?'); do
+    ip netns pids "$n" | xargs -r kill 2>/dev/null || true
+    ip netns del "$n"
+  done
+  for n in $(ip -o link | grep -oE ' [vh][0-9]+-up'); do ip link del "$n" 2>/dev/null || true; done
+  ip link del assist0 2>/dev/null || true
+  iptables -D FORWARD -j ACCEPT 2>/dev/null || true
+  iptables -D FORWARD -m ttl --ttl-lt 10 -j DROP 2>/dev/null || true
+  rm -rf "$work"
+}
+trap clean EXIT
 
 side() { # side <name> <kind> <public net prefix> <offset>
   local n=$1 kind=$2 gateway=$3.$(($4 + 1)) address=$3.$(($4 + 2))
@@ -53,6 +69,15 @@ side() { # side <name> <kind> <public net prefix> <offset>
     # In a subshell of its own, or "wait" below would wait for it as well.
     (ip netns exec "$n-nat" miniupnpd -d -f "$work/$n.conf" >"$work/$n-upnp.log" 2>&1 &)
   fi
+  # What the line of this side is like, both ways. Large offloaded packets would hide the queue.
+  if [ -n "${5:-}" ]; then
+    ethtool -K "$n-up" tso off gso off gro off >/dev/null
+    ip netns exec "$n-nat" ethtool -K wan tso off gso off gro off >/dev/null
+    # shellcheck disable=SC2086
+    tc qdisc add dev "$n-up" root netem $5
+    # shellcheck disable=SC2086
+    ip netns exec "$n-nat" tc qdisc add dev wan root netem $5
+  fi
   [ "$kind" != noudp ] || ip netns exec "$n-nat" iptables -A FORWARD -p udp -j DROP
 }
 
@@ -72,30 +97,40 @@ run() { # run <number> <viewer kind> <host kind> <expected path>
   printf '#!/bin/sh\nexec ip netns exec %s env TR_GATEWAY=10.0.0.1 "%s" "$@"\n' "$h" "$devhost" >"$work/$h"
   chmod +x "$work/$v" "$work/$h"
   node "$here/assist.mjs" --relay "$relay" --host "$work/$h" --engine "$engine" --video "$video" --port $((18790 + i * 200)) \
-    --public "$public" --other "$other" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" >"$work/$i.log" 2>&1 &&
+    --public "$public" --other "$other" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" ${6:+--max-latency "$6"} >"$work/$i.log" 2>&1 &&
     touch "$work/$i.passed"
 }
 
 n=0 failed=0
 declare -a names
-check() {
-  side "v$n" "$1" 198.51.100 $((n * 4))
-  side "h$n" "$2" 11.0.2 $((n * 4)) # Not a documentation address: the UPnP daemon refuses those.
-  names[n]="viewer $1, host $2: $3"
+check() { # check <viewer kind> <host kind> <expected path> [netem of each line] [median latency limit in ms]
+  side "v$n" "$1" 198.51.100 $((n * 4)) "${4:-}"
+  side "h$n" "$2" 11.0.2 $((n * 4)) "${4:-}" # Not a documentation address: the UPnP daemon refuses those.
+  names[n]="viewer $1, host $2: $3${4:+ [$4]}"
   run "$n" "$@" &
   n=$((n + 1))
   # Three browsers at a time is what a small machine can decode video in.
   [ $((n % 3)) != 0 ] || wait
 }
-check cone cone 'direct'
-check cone strict 'peer-relay · their network allows no direct path'
-check strict cone 'peer-relay · your network or proxy allows no direct path'
-check proxied cone 'peer-relay · your network or proxy allows no direct path'
-check strict upnp 'direct'
-check counting cone 'direct'
-check cone noudp 'peer-relay · UDP blocked on their network'
-check noudp cone 'peer-relay · UDP blocked on your network'
-check noudp noudp 'peer-relay · UDP blocked on your network'
+if [ "${LATENCY:-}" ]; then
+  # Through the relay: over UDP, over TCP from the viewer, over a WebSocket from the host. Each line
+  # takes 10 ms one way, so 20 ms in all is what the distance costs.
+  for line in 'delay 10ms limit 1000' 'delay 10ms rate 4mbit limit 100' 'delay 10ms loss 1% limit 1000'; do
+    check strict cone 'peer-relay · your network or proxy allows no direct path' "$line" 80
+    check noudp cone 'peer-relay · UDP blocked on your network' "$line" 120
+    check cone noudp 'peer-relay · UDP blocked on their network' "$line" 120
+  done
+else
+  check cone cone 'direct'
+  check cone strict 'peer-relay · their network allows no direct path'
+  check strict cone 'peer-relay · your network or proxy allows no direct path'
+  check proxied cone 'peer-relay · your network or proxy allows no direct path'
+  check strict upnp 'direct'
+  check counting cone 'direct'
+  check cone noudp 'peer-relay · UDP blocked on their network'
+  check noudp cone 'peer-relay · UDP blocked on your network'
+  check noudp noudp 'peer-relay · UDP blocked on your network'
+fi
 wait
 for i in "${!names[@]}"; do
   if [ -e "$work/$i.passed" ]; then

@@ -1,0 +1,43 @@
+# Fails when upstream has a version this branch does not, which sends the owner a mail. The log says
+# whether it merges cleanly and still passes. Scheduled runs need this file on the default branch.
+name: Upstream version
+
+on:
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: assist
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare and try the merge
+        run: |
+          git fetch -q https://github.com/LewisOrton/tailremote main
+          version() { git show "$1:CHANGELOG.md" | grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' | cut -c4-; }
+          ours=$(version HEAD) theirs=$(version FETCH_HEAD)
+          if [ "$ours" = "$theirs" ]; then echo "Up to date with $ours"; exit 0; fi
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          say "Upstream has $theirs, this branch has $ours."
+          git config user.name check && git config user.email check@localhost
+          if ! git merge -q --no-edit FETCH_HEAD; then
+            say "Conflicts in:"
+            git diff --name-only --diff-filter=U | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          say "Merges without conflicts."
+          cmake -S tailrtc -B out -DTAILRTC_CRYPTO_BACKEND=openssl -DCMAKE_BUILD_TYPE=Release
+          cmake --build out -j4
+          ctest --test-dir out --output-on-failure -j4
+          node --test tests/*.test.mjs
+          say "Engine and web tests pass. Merge it and push; the other builds run then."
+          exit 1

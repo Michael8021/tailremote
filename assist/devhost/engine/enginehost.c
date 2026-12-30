@@ -164,6 +164,7 @@ int main(int argc, char **argv) {
     au[count] = len;
     int fps = atoi(argv[6]);
     uint64_t t0 = now_us(), started = t0;
+    fprintf(stderr, "started %.3f\n", (double)started / 1e3); /* RTP time 0, for latency */
     size_t i = 0, sent = 0;
     while (!gone) {
         tailrtc_stats_t st;

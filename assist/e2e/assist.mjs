@@ -17,7 +17,7 @@ const { values: opt } = parseArgs({
     relay: { type: 'string' }, host: { type: 'string' }, engine: { type: 'string' }, video: { type: 'string' },
     'relay-only': { type: 'boolean', default: false }, 'find-direct': { type: 'boolean', default: false },
     'no-udp': { type: 'boolean', default: false }, // Used by nat.sh:
-    public: { type: 'string' }, other: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, port: { type: 'string', default: '18790' },
+    public: { type: 'string' }, other: { type: 'string' }, 'host-ip': { type: 'string' }, browser: { type: 'string' }, expect: { type: 'string' }, 'max-latency': { type: 'string' }, port: { type: 'string', default: '18790' },
     channel: { type: 'string', default: 'chromium' }, shots: { type: 'string' }, zh: { type: 'boolean', default: false },
   },
 });
@@ -285,7 +285,30 @@ try {
     let seen;
     await until(async () => (seen = await pathShown()) === opt.expect, `path "${opt.expect}"`, 45000).catch((e) => { throw new Error(`${e.message}, last seen "${seen}"`); });
     console.log(JSON.stringify({ pathMs: Date.now() - asked - firstFrameMs }));
+    // From the host's engine to this screen. Both run on the same computer, whose steady clock Node
+    // reads too; the time of day may jump in between.
+    const began = Number(host.log.match(/started ([\d.]+)/)[1]);
+    let zero, quickest = Infinity;
+    for (let i = 0; i < 30; i++) {
+      const before = Number(process.hrtime.bigint()) / 1e6;
+      const page0 = await page.evaluate(() => performance.now());
+      const took = Number(process.hrtime.bigint()) / 1e6 - before;
+      if (took < quickest) { quickest = took; zero = before + took / 2 - page0; }
+    }
+    const latency = await page.evaluate(async (offset) => {
+      const video = document.querySelector('#screen');
+      const late = [];
+      const note = (_, m) => { late.push(m.presentationTime + offset - m.rtpTimestamp / 90); video.requestVideoFrameCallback(note); };
+      video.requestVideoFrameCallback(note);
+      await new Promise((r) => setTimeout(r, 10000));
+      late.sort((a, b) => a - b);
+      const at = (p) => Math.round(late[Math.floor((late.length - 1) * p)]);
+      return { fps: Math.round(late.length / 10), p50: at(0.5), p90: at(0.9), p99: at(0.99) };
+    }, zero - began);
+    console.log(JSON.stringify({ latency }));
+    if (opt['max-latency']) assert(latency.p50 <= Number(opt['max-latency']), `median latency ${latency.p50} ms, limit ${opt['max-latency']}`);
   }
+  if (!opt['max-latency']) {
   if (opt['find-direct']) {
     assert(await pathShown() === 'peer-relay', 'did not start on the relay');
     await page.evaluate(() => {
@@ -366,6 +389,7 @@ try {
     ui('press', 'AssistPrimary', label.get); // Ready for the next session.
     ui('press', 'AssistSecondary', label.cancel);
     assert(host.exitCode === null, 'the app went away with the session');
+  }
   }
   console.log('PASS');
 } catch (error) {
