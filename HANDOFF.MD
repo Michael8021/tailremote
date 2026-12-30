@@ -285,9 +285,11 @@
   - 没有管理员权限时的退路在 `InputBlock.cpp`：按下鼠标或键盘时检查，被挡就自己开一个看不见的窗口，最小化再还原，它就能到最前面，再把前台交给桌面，同时让网页提示（文案要说明已回到桌面：以前只说“无法操作”，而键鼠其实已经恢复，用户以为是误报）。它只比较权限，不是真的试过；有远程解锁时是系统权限，直接跳过。直接 `SetForegroundWindow`、`ToggleDesktop`、新开资源管理器窗口都没用（真机试过）。由 `test_input_block` 守着。
   - UAC 确认框和锁屏在安全桌面上，有管理员权限也操作不了，只能提示对方自己点。
 - 管理员账户下，UDP 放行规则 `TailRemote Assist (UDP)` 在首次点“获取连接码”时静默添加，退出时删掉。普通账户仍用独立的 `--sync-assist-firewall` 请求 UAC；取消也能用，只是更可能走中转。规则放行所有网络、任何来源，和原版安装版一样：以前只放行专用网络的本地子网，但端口猜中后包来自没见过的端口，会被 Windows 防火墙丢掉。引擎只理会带本次会话 ICE 密码签名的包。不可调用原版 --sync-firewall 代替，它还会放行直连 TCP。验证用新目录，避免旧规则掩盖问题；CI 由 `assist/e2e/firewall.ps1` 在干净 Windows 上验证。
-- 要把一台电脑恢复成没用过的样子：右键托盘图标，点“卸载”。它清掉服务、计划任务、`Program Files` 里的副本、防火墙规则、注册表 `HKCU\Software\TailRemote` 和 Run 项、`%ProgramData%\TailRemote`、`%LOCALAPPDATA%\TailRemote`，退出后再由一个隐藏的 `cmd` 删掉 exe 自己（用户决定菜单叫“卸载”）。装有安装版时不显示，因为两者共用设置；那时走 Windows 的卸载。
+- 要把一台电脑恢复成没用过的样子：右键托盘图标，点“卸载”。它清掉服务、计划任务、`Program Files` 里的副本、防火墙规则、注册表 `HKCU\Software\TailRemote` 和 Run 项、`%ProgramData%\TailRemote`、`%LOCALAPPDATA%\TailRemote`，退出后再由一个隐藏的 `cmd` 删掉 exe 自己（用户决定菜单叫“卸载”）。装有安装版时，单 exe 不显示它，因为两者共用设置；从安装版的托盘菜单或 Windows 设置里卸载。
 - 单 exe 没打开过自启和远程解锁时，不点“卸载”、退出后直接删掉也行，只剩设置。被强行结束或普通账户时，防火墙规则会留下，它只对那个路径的 exe 生效，风险很小。路由器端口不会残留。
-- 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后文件确实会被删掉，只剩一个空文件夹。这是原版代码，fork 没改过。
+- 三个版本的托盘／菜单栏菜单都有“卸载”，问一次，然后不留残余（用户决定）。安装版走自己的静默卸载，和 Windows 设置里的是同一套代码，连 `ProgramData`、`LocalAppData` 里的设置一起清。
+  - 安装版卸载后曾剩下 `TailRemote.exe`：清理用的 PowerShell 以 `DETACHED_PROCESS` 启动，没有控制台，而且只删一次；单元测试用的是 `CREATE_NO_WINDOW`，所以一直是好的。现在两边一致，会重试 30 秒，工作目录也不再是要删的文件夹。删之前先改名为 `TailRemote.removed.exe`，否则重启前又装了一次时，“重启时删除”会删掉新装的。
+  - Mac（`Uninstaller.swift`）：注销登录项和后台服务，`tccutil reset All` 清掉系统权限（不需要密码，但必须在删 app 之前，系统按 app 找记录），退出后由一个 `sh` 删设置、命令行链接和 app。没有权限删或从磁盘映像里打开时，只清设置，在访达里指出 app。CI 用 `tests/macos/uninstall.sh` 真的从菜单卸载一次；它会清空本机的权限和设置，不要在自己的 Mac 上跑。
 - PowerShell 的 `Start-Process` 会在参数末尾多加一个空格，`--host ` 匹配不上，程序会按普通启动处理：电脑上装了原版就重新启动原版服务，然后自己退出（退出码 0）。脚本里用 `ProcessStartInfo` 且 `UseShellExecute=$false`。
 - `Start-Process -WindowStyle Hidden` 会把子进程的 WinForms 窗口一起藏起来，远程键鼠会落到后面的真实窗口。测输入前先确认测试窗口可见、已被点中。
 
@@ -354,5 +356,5 @@ node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 - 从正式网站一键更新：要等下一次发布才能真的走一遍。Mac 的下载、校验、替换只有单元测试。
 - 从下载到出码，在一台没装过的 Mac 上走一遍（被拦、授权两项、重新打开）。图解是照系统文案画的。
 - `deploy.sh install` 用真实域名签证书。
-- 真机重连时出现过一次 `/api/offer` 404；静默卸载安装版后 exe 要等重启才消失。
+- 真机重连时出现过一次 `/api/offer` 404。
 - 没买代码签名证书（用户决定），所以下载后双击会有 SmartScreen 提示。

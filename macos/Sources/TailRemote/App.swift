@@ -403,7 +403,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(withTitle: updateTitle, action: #selector(checkForUpdates), keyEquivalent: "").target = self
         }
         menu.addItem(.separator())
+        menu.addItem(withTitle: AssistText.uninstall.string, action: #selector(askUninstall), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.trayQuit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func askUninstall() {
+        let alert = NSAlert()
+        alert.messageText = AssistText.askUninstall.string
+        alert.addButton(withTitle: AssistText.uninstall.string).hasDestructiveAction = true
+        alert.addButton(withTitle: AssistText.cancel.string).keyEquivalent = "\u{1b}"
+        NonModalAlert.present(alert, tag: "uninstall") { response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { await Uninstaller.uninstall() }
+        }
     }
 
     @objc private func checkForUpdates() {

@@ -110,6 +110,8 @@ jobs:
             node assist.mjs --relay ../../relay-mac --host "$GITHUB_WORKSPACE/macos/.build/TailRemote.app" $mode || failed=1
           done
           [ -z "$failed" ]
+      - name: Uninstall from the menu
+        run: ./tests/macos/uninstall.sh macos/.build/TailRemote.app
 
   # A server from nothing, an update, an update that does not work, and the way back.
   deploy:

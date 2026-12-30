@@ -406,9 +406,10 @@ void quitApp(HWND window) {
     DestroyWindow(window);
 }
 
-// An installed copy shares the settings and has its own uninstaller.
+// Next to an installed copy, which shares the settings, the single exe leaves it to that one.
 bool canUninstall() {
-    return tv::isSingleExe() && !tv::installedBesides() &&
+    if (!tv::isSingleExe()) return tv::updater::isInstalledBuild();
+    return !tv::installedBesides() &&
            (tv::fs::isCurrentProcessElevated() || (!tv::serviceInstalled() && !tv::fs::exists(tv::standingExe())));
 }
 
@@ -547,6 +548,10 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     if (msg == msgUninstall && canUninstall()) {
+        if (!tv::isSingleExe()) {
+            startApp(tv::executablePath(), L"--setup --uninstall /VERYSILENT"); // It closes this app.
+            return 0;
+        }
         uninstallRequested = true;
         quitApp(window);
         return 0;

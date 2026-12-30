@@ -582,7 +582,7 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
     }
     stopRunningInstances();
     tv::setLoginTask(false);
-    tv::removeFirewallRules();
+    tv::clearUserData();
 
     removeShortcuts();
     updateSystemPath(targetDir, false);
@@ -638,6 +638,11 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
         // Elevated deferred cleanup: wait for the setup UI (or self) to exit, then delete
         // TailRemote.exe / legacy Uninstall.exe and remove targetDir only if empty.
         auto legacyUninstall = fs::join(targetDir, L"Uninstall.exe");
+        // Windows lets a running program be renamed. Under its own name, what is left to delete could be
+        // an app that was installed again in the meantime.
+        const auto removed = fs::join(targetDir, L"TailRemote.removed.exe");
+        fs::removePath(removed);
+        if (MoveFileW(hostExe.c_str(), removed.c_str())) hostExe = removed;
         MoveFileExW(hostExe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
         MoveFileExW(legacyUninstall.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 
@@ -652,8 +657,8 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
         if (CreateProcessW(psExe.c_str(), cleanup.commandLine.data(), nullptr, nullptr, FALSE,
-                           DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                           cleanup.environmentBlock.data(), nullptr, &si, &pi)) {
+                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, // PowerShell needs a console, if a hidden one.
+                           cleanup.environmentBlock.data(), sysDir, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
         }

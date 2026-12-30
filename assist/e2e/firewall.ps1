@@ -210,8 +210,19 @@ try {
         Wait-For 'the update of the installed app' { (Get-FileHash -LiteralPath $installed -ErrorAction Ignore).Hash -eq $released }
         if (!(Test-InstalledTask)) { throw 'The update lost the login task' }
         Stop-App $installed
-        Invoke-Setup $installed '--setup', '--uninstall', '/VERYSILENT'
-        if (Get-Task) { throw 'Uninstalling left the login task' }
+        # Uninstalling from the tray menu, with everything turned on, leaves nothing.
+        Start-Process -FilePath $installed
+        [void](Wait-Window 'TailRemote.NativePanel' $installed)
+        Press RemoteUnlock
+        Wait-For 'remote unlock of the installed app' { (Get-Unlock).State -eq 'Running' }
+        [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemoteHost' $installed), 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
+        Wait-For 'the installed app to delete itself' { !(Test-Path (Split-Path $installed)) }
+        if ((Get-Task) -or (Get-Unlock)) { throw 'The installed app would still start by itself' }
+        foreach ($left in 'HKLM:\Software\TailRemote', 'HKCU:\Software\TailRemote', "$env:ProgramData\TailRemote", "$env:LOCALAPPDATA\TailRemote",
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TailRemote', "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\TailRemote.lnk") {
+            if (Test-Path -LiteralPath $left) { throw "The installed app left behind: $left" }
+        }
+        if ($policy.Rules | Where-Object { $_.Name -like 'TailRemote (*' }) { throw 'The installed app left its firewall rules' }
     } finally { Stop-Process $server }
     Start-Process -FilePath $older
     [void](Wait-Window 'TailRemote.NativePanel' $older)
