@@ -41,7 +41,7 @@ extension HostController {
             media.endViewers(address: req.clientIP)
             return ["viewing": false]
         case ("POST", "/api/update/install"):
-            guard AppUpdater.shared.installAvailableForRemote() else {
+            guard !assisting, AppUpdater.shared.installAvailableForRemote() else {
                 throw PlatformError("No update available.", status: 409)
             }
             return ["update": AppUpdater.shared.remoteStatusPayload()]
@@ -73,7 +73,8 @@ extension HostController {
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(),
             "codecs": media.supportedCodecs, "localSettings": req.local,
-            "update": AppUpdater.shared.remoteStatusPayload(),
+            // An update would end the session, and is not the helper's to decide.
+            "update": assisting ? ["state": "idle"] : AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]

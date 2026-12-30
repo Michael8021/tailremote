@@ -27,6 +27,8 @@ typedef struct {
 
 // The relay this build uses, or NULL: the feature is then absent.
 const char *tr_assist_server(void);
+// Only the one it was built with, or NULL: what comes from there replaces the app.
+const char *tr_assist_update_server(void);
 tr_assist_t *tr_assist_create(const char *server, const char *device_name, tr_assist_callbacks_t callbacks);
 // Ends a session. Waits up to about two seconds to tell the relay.
 void tr_assist_destroy(tr_assist_t *assist);

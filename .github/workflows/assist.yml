@@ -161,7 +161,7 @@ jobs:
           ./windows/portable.ps1 -Zip (Get-Item dist/*-windows-x64.zip).FullName -Out dist/TailRemote.exe
       - name: Verify portable firewall rule, repeat and folder move
         shell: pwsh
-        run: ./assist/e2e/firewall.ps1 -Exe dist/TailRemote.exe
+        run: ./assist/e2e/firewall.ps1 -Exe dist/TailRemote.exe -Setup (Get-Item dist/*-setup.exe).FullName
       # Artifacts of a public repository are public, and the installer names the relay.
       # Decrypt: openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass file:KEY -in FILE.enc -out FILE
       - name: Encrypt installer and portable exe

@@ -126,7 +126,7 @@ bool isExecutablePayloadPath(const std::wstring& filePath);
 // Verifies WinVerifyTrust signature and publisher pinning for an update binary.
 bool verifyTrustedUpdateBinary(const std::wstring& filePath, const SignerIdentity& installedSelf);
 
-// Fork: the single exe asks the server it was downloaded from; other builds are never offered an update.
+// Fork: the installed app and the single exe ask our own server; the bare ZIP is never offered an update.
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::string& skippedVersion,
                             const std::wstring& manifestUrlOverride = L"");

@@ -1,4 +1,5 @@
 import AppKit
+import AssistCore
 import Foundation
 
 @MainActor
@@ -6,7 +7,10 @@ final class AppUpdater {
     static let shared = AppUpdater()
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
-    nonisolated static let manifestURL = URL(string: "https://updates.tailremote.com/latest.json")!
+    // Fork: the upstream feed would replace this build with the official one, so it asks the server it was
+    // downloaded from. A build without that server is never offered an update.
+    nonisolated static let ownFeed = tr_assist_update_server().flatMap { URL(string: "https://\(String(cString: $0))/assist/latest.json") }
+    nonisolated static let manifestURL = ownFeed ?? URL(string: "https://updates.tailremote.com/latest.json")!
     private static let appBundleRequiredMessage = "Automatic updates are only available when running from TailRemote.app."
 
     enum State: Equatable {
@@ -121,7 +125,7 @@ final class AppUpdater {
         periodicTimer = timer
     }
 
-    func checkIfStale(minInterval: TimeInterval = 5 * 60) {
+    func checkIfStale(minInterval: TimeInterval = 60 * 60) {
         guard now().timeIntervalSince(lastCheckedAt) >= minInterval else { return }
         checkForUpdates(manual: false)
     }
@@ -131,8 +135,7 @@ final class AppUpdater {
         showAlerts: Bool = true,
         completion: (@MainActor (String?) -> Void)? = nil
     ) {
-        if self === Self.shared {
-            // Fork: the upstream feed would replace this build with the official one.
+        if self === Self.shared, Self.ownFeed == nil {
             completion?(nil)
             return
         }

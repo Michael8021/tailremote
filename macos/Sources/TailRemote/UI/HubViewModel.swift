@@ -285,13 +285,6 @@ final class HubViewModel {
         }
     }
 
-    /// "2.5.1+56": 56 changes of this fork on top of the official 2.5.1.
-    private static func displayVersion(_ official: String) -> String {
-        guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              Int(build) ?? 0 > 0 else { return official }
-        return "\(official)+\(build)"
-    }
-
     func makeState() -> HubState {
         let incoming = Set(peers.compactMap { host.media.isControlled(by: $0.id) ? $0.id : nil })
         return HubState(
@@ -324,7 +317,7 @@ final class HubViewModel {
             shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
-            appVersion: Self.displayVersion(updater.currentVersion),
+            appVersion: updater.currentVersion,
             assist: assist,
             assistCopied: assistCopied
         )

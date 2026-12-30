@@ -15,6 +15,7 @@ root=$(cd "$here/../.." && pwd)
 NAME=tailremote-assist
 CERT_DIR=
 EXE=
+SETUP=
 MAC_ZIP=
 MAC_SIGNING=
 PACKAGE_KEY_FILE=$HOME/.config/tailremote-assist/package.key
@@ -51,8 +52,9 @@ trap 'rm -rf "$work"' EXIT
 # ---- What gets deployed ----
 
 fetch_apps() {
-  if [ -n "$EXE" ] && [ -n "$MAC_ZIP" ]; then
+  if [ -n "$EXE" ] && [ -n "$SETUP" ] && [ -n "$MAC_ZIP" ]; then
     cp "$EXE" "$work/stage/download/TailRemote.exe"
+    cp "$SETUP" "$work/stage/download/TailRemote-setup.exe"
     cp "$MAC_ZIP" "$work/stage/download/TailRemote.zip"
     return
   fi
@@ -66,7 +68,8 @@ fetch_apps() {
   echo "Build $found"
   gh run download "$found" -R "$repo" -n installer-encrypted -n mac-encrypted -D "$work/ci"
   local file
-  for file in TailRemote.exe TailRemote.zip; do
+  mv "$(find "$work/ci" -name "*-setup.exe.enc")" "$work/ci/TailRemote-setup.exe.enc"
+  for file in TailRemote.exe TailRemote-setup.exe TailRemote.zip; do
     openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$PACKAGE_KEY_FILE" \
       -in "$(find "$work/ci" -name "$file.enc")" -out "$work/stage/download/$file"
   done
@@ -91,14 +94,19 @@ upload() {
   mv "$work/stage/assist/portal" "$work/stage/portal"
   rmdir "$work/stage/assist"
   fetch_apps
-  # The exe asks for it to learn of a newer one.
-  python3 - "$work/stage/download/TailRemote.exe" "https://$DOMAIN/download" > "$work/stage/portal/latest.json" <<'EOF' || die "No version in the exe."
-import hashlib, json, struct, sys
-exe = open(sys.argv[1], 'rb').read()
+  # The apps ask for it to learn of a newer one.
+  python3 - "$work/stage/download" "https://$DOMAIN/download" > "$work/stage/portal/latest.json" <<'EOF' || die "No version in the apps."
+import hashlib, json, plistlib, struct, sys, zipfile
+exe, setup, mac = (open(f'{sys.argv[1]}/TailRemote{rest}', 'rb').read() for rest in ('.exe', '-setup.exe', '.zip'))
 at = exe.index(b'\xbd\x04\xef\xfe\0\0\1\0') # VS_FIXEDFILEINFO
 minor, major, build, patch = struct.unpack('<4H', exe[at + 8:at + 16])
-print(json.dumps({'version': f'{major}.{minor}.{patch}+{build}', 'platforms': {'windows-x64': {
-    'urls': [sys.argv[2]], 'sha256': hashlib.sha256(exe).hexdigest()}}}))
+info = plistlib.loads(zipfile.ZipFile(f'{sys.argv[1]}/TailRemote.zip').read('TailRemote.app/Contents/Info.plist'))
+def entry(version, url, data): return {'version': version, 'urls': [url], 'sha256': hashlib.sha256(data).hexdigest()}
+windows = f'{major}.{minor}.{patch}+{build}'
+print(json.dumps({'platforms': {
+    'windows-x64': entry(windows, sys.argv[2], exe),
+    'windows-x64-setup': entry(windows, sys.argv[2] + '/setup', setup),
+    'macos-arm64': entry(f"{info['CFBundleShortVersionString']}+{info['CFBundleVersion']}", sys.argv[2] + '/mac', mac)}}))
 EOF
   case $(remote 'uname -m') in
     x86_64) arch=amd64 ;;
@@ -159,6 +167,7 @@ check() {
   local file page
   remote 'sleep 2; systemctl is-active --quiet "$NAME"' || { echo "The relay does not run." >&2; return 1; }
   [ "$(get /download | sum)" = "$(sum < "$work/stage/download/TailRemote.exe")" ] || { echo "/download is not the new exe." >&2; return 1; }
+  [ "$(get /download/setup | sum)" = "$(sum < "$work/stage/download/TailRemote-setup.exe")" ] || { echo "/download/setup is not the new installer. Does nginx know it? Compare its settings with nginx.conf here." >&2; return 1; }
   [ "$(get /download/mac | sum)" = "$(sum < "$work/stage/download/TailRemote.zip")" ] || { echo "/download/mac is not the new Mac app. Does nginx know it? Compare its settings with nginx.conf here." >&2; return 1; }
   for file in index.html get.html get-mac.html portal.js files.js viewer.js latest.json; do
     case $file in index.html) page=/assist/ ;; get.html) page=/get ;; get-mac.html) page="/get?for=mac" ;; *) page=/assist/$file ;; esac

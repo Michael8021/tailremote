@@ -143,7 +143,12 @@ enum SemVer {
             let lv = i < l.count ? l[i] : 0
             if rv != lv { return rv > lv }
         }
-        return false
+        return build(remote) > build(local)
+    }
+
+    /// Fork: the 56 in "2.5.1+56".
+    private static func build(_ raw: String) -> Int {
+        raw.firstIndex(of: "+").flatMap { Int(raw[raw.index(after: $0)...]) } ?? 0
     }
 }
 
@@ -235,11 +240,13 @@ struct InstalledAppBundle: Equatable, Sendable {
               SemVer.parseStrict(rawVersion) != nil else {
             return nil
         }
+        // "2.5.1+56": 56 changes of this fork on top of the official 2.5.1.
+        let build = (plist["CFBundleVersion"] as? String).flatMap(Int.init) ?? 0
         return InstalledAppBundle(
             bundleURL: appBundleURL,
             executableURL: execURL,
             executableName: bundleExec,
-            version: rawVersion
+            version: build > 0 ? "\(rawVersion)+\(build)" : rawVersion
         )
     }
 }

@@ -87,6 +87,8 @@ const char *tr_assist_server(void) {
     return parseEndpoint(server) ? server : nullptr;
 }
 
+const char *tr_assist_update_server(void) { return *TR_ASSIST_SERVER ? TR_ASSIST_SERVER : nullptr; }
+
 tr_assist_t *tr_assist_create(const char *server, const char *device_name, tr_assist_callbacks_t callbacks) {
     const auto endpoint = parseEndpoint(server);
     return endpoint ? new tr_assist(*endpoint, device_name, callbacks) : nullptr;

@@ -73,12 +73,15 @@
 
 ### 仓库公开、发布
 
+- 新功能三种版本（单 exe、安装版、Mac）一起做、一起发布、同一个版本号（用户要求统一）。
+- Actions 的 `macos` 任务显示 `cancelled`、没有任何步骤，是 GitHub 当时没有空闲的 Mac 机器，重跑即可。
+
 - 域名不进源码（仓库公开）。编译时由 `TAILREMOTE_ASSIST_SERVER` 注入，Actions 里是 Secret `ASSIST_SERVER`；为空则不显示协助标签。
 - 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包和单 exe 用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
 - 提交用 GitHub noreply 邮箱。新克隆后先 `git config user.email <noreply 地址>`，推送前用 `git log --format=%ae main..` 核对。推错后强推覆盖不算删除：旧提交仍能按编号打开，只有 GitHub 客服能清掉。
 - GitHub 会因用量暂停 fork 的 Actions（2026-12-29 遇到）：推送后没有任务，手动触发报 422 “Actions has been disabled”，而设置接口仍显示已启用。要由仓库主人在网页的 Actions 标签里重新启用，再手动触发一次。所以攒一组改动再推，不要每改一处就推。
 - 只推 `assist` 和 `main`，不要用 `git push --mirror`：编辑器会在本地 `refs/` 下存检查点，里面有域名写进源码时的旧内容。
-- 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，合并时保留。单 exe 改问我们自己的 `/assist/latest.json`（见“防火墙、启动、卸载”），安装版仍不检查。Mac 的在 `Updater.swift`。
+- 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，合并时保留。三种版本（单 exe、安装版、Mac）都改问我们自己的 `/assist/latest.json`，见“更新”。Mac 的在 `Updater.swift`。
 - Mac 版：先 `tailrtc/scripts/build_mbedtls_min.sh`，再 `macos/build.sh --release`。
   - 给 `tailrtc/src` 加 C 文件时，要在 `macos/Sources/CTailRTC` 加对应的 `rtc_*.c`，否则只有 Mac 链接失败。Actions 的 `macos` 任务会查出来。
   - 临时签名每次换版本都要重新授权屏幕录制和辅助功能。所以构建后再跑 `assist/deploy/macsign.sh <app> <证书目录>`，用固定的自签名证书签。证书在仓库外单独的钥匙串里，不用设为受信任；`codesign --keychain` 找不到它，必须临时放进钥匙串搜索列表。证书丢了就要重新授权一次。
@@ -266,7 +269,8 @@
     - 装有安装版时，单 exe 不显示这两项（已开的“远程解锁”仍可关），因为服务和设置是共用的；装安装版时会清掉副本和任务。
   - 有了权限后，防火墙规则会静默添加，所以原版在启动时自动放行直连 TCP 的那次同步要跳过（`Host.cpp`），否则没人要求也会开端口，还会抢走安装版的规则。
   - 旧的单 exe 还开着时打开新的，新的会让旧的正常退出再接替（`replaceOlderSingleExe`，正在进行的协助会断）；不强杀，不动安装版。以前是新的自己退出，弹出来的仍是旧版。
-  - 单 exe 的更新：`deploy.sh` 把 exe 的版本和 SHA-256 写进 `/assist/latest.json`；程序启动时和之后每小时问一次，有新版只提醒（左下角图标、托盘菜单），点了才换，不自动更新（用户决定：会断开协助，而且网站被改就等于拿到所有人的管理员权限）。下载的新 exe 用 `--replace-exe` 启动，由它关掉旧程序、换掉文件、重新打开，再删掉自己。服务器地址编译在程序里，不能用环境变量改，否则普通程序能借它拿到管理员权限。协助用的 `serve()` 不检查更新，免得协助方看到。
+  - 更新，三种版本一样：`deploy.sh` 把各版本的版本号和 SHA-256 写进 `/assist/latest.json`；程序启动时和之后每小时问一次，有新版只提醒（左下角图标、托盘菜单），点了才换，不自动更新（用户决定：会断开协助，而且网站被改就等于拿到所有人的管理员权限）。安装版下载 `/download/setup` 静默安装；Mac 换掉整个 app，并且只接受同一张证书签的新版，否则权限也会丢。协助中的控制端看不到更新。
+  - 单 exe 更新时，下载的新 exe 用 `--replace-exe` 启动，由它关掉旧程序、换掉文件、重新打开，再删掉自己。服务器地址编译在程序里，不能用环境变量改，否则普通程序能借它拿到管理员权限。协助用的 `serve()` 不检查更新，免得协助方看到。
   - 浏览器会把再次下载的存成 `TailRemote (1).exe`。新的打开时，删掉同一文件夹里同名带编号的旧单 exe，自己改回 `TailRemote.exe` 再重新启动（正在运行的程序能改名，但自己仍以为是旧路径）。用户自己起的名字和别的文件不动。
   - 从程序里打开浏览器要经过桌面进程（`openFromDesktop`），否则浏览器也带管理员权限。
   - 没有管理员权限时的退路在 `InputBlock.cpp`：按下鼠标或键盘时检查，被挡就自己开一个看不见的窗口，最小化再还原，它就能到最前面，再把前台交给桌面，同时让网页提示。直接 `SetForegroundWindow`、`ToggleDesktop`、新开资源管理器窗口都没用（真机试过）。由 `test_input_block` 守着。

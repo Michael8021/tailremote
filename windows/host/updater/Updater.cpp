@@ -165,9 +165,9 @@ bool isInstalledBuild() {
 
 // Not to be changed from outside, unlike the server for assistance: what comes from there gets
 // administrator rights. The end to end test writes another address into a copy of the exe.
-static std::wstring singleExeManifest() {
+static std::wstring ownFeed() {
     static const wchar_t* const volatile url = L"https://" TV_ASSIST_SERVER L"/assist/latest.json";
-    return sizeof(TV_ASSIST_SERVER) > 1 && isSingleExe() ? std::wstring(url) : std::wstring();
+    return sizeof(TV_ASSIST_SERVER) > 1 && (isSingleExe() || isInstalledBuild()) ? std::wstring(url) : std::wstring();
 }
 
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
@@ -175,8 +175,8 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::wstring& manifestUrlOverride) {
     CheckResult res;
     res.currentVersion = currentVersion();
-    const std::wstring url = manifestUrlOverride.empty() ? singleExeManifest() : manifestUrlOverride;
-    if (isSingleExe()) res.currentVersion = displayVersion();
+    const std::wstring url = manifestUrlOverride.empty() ? ownFeed() : manifestUrlOverride;
+    if (!url.empty()) res.currentVersion = displayVersion();
     if (url.empty()) {
         // Fork: the upstream feed would replace this build with one without remote assist.
         res.ok = true;
@@ -218,12 +218,9 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
     if (installed && platforms[setupKey].isObject()) {
         plat = platforms[setupKey];
         chosenSetup = true;
-    } else if (platforms[baseKey].isObject()) {
+    } else if (platforms[baseKey].isObject() && isSingleExe()) {
         plat = platforms[baseKey];
         chosenSetup = false;
-    } else if (platforms[setupKey].isObject()) {
-        plat = platforms[setupKey];
-        chosenSetup = true;
     } else {
         if (topVer.empty()) {
             res.error = "Invalid update manifest";

@@ -10,10 +10,15 @@ sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=assist.test -ad
   -keyout /etc/assist-test/privkey.pem -out /etc/assist-test/fullchain.pem 2>/dev/null
 cp /etc/assist-test/fullchain.pem "$T/ca.pem"
 export CURL_CA_BUNDLE=$T/ca.pem
-printf '%s\n' 'SSH="sudo bash -c"' DOMAIN=assist.test "PUBLIC_IP=$IP" CERT_DIR=/etc/assist-test "EXE=$T/exe" "MAC_ZIP=$T/zip" > "$T/env"
-echo mac > "$T/zip"
+printf '%s\n' 'SSH="sudo bash -c"' DOMAIN=assist.test "PUBLIC_IP=$IP" CERT_DIR=/etc/assist-test "EXE=$T/exe" "SETUP=$T/setup" "MAC_ZIP=$T/zip" > "$T/env"
+python3 -c '
+import plistlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("TailRemote.app/Contents/Info.plist", plistlib.dumps({"CFBundleShortVersionString": "2.5.1", "CFBundleVersion": "78"}))
+' "$T/zip"
 
 # What it needs to be of an exe: a version. The first line says which one it is.
+echo setup > "$T/setup"
 exe() { printf '%s\n\xbd\x04\xef\xfe\0\0\1\0\5\0\2\0\x4f\0\1\0' "$1" > "$T/exe"; }
 deploy() { assist/deploy/deploy.sh "$T/env" "$@"; }
 served() { curl -fsS --resolve "assist.test:443:$IP" "https://assist.test/${1:-download}" | head -1 | tr -d "\0"; }
@@ -38,8 +43,12 @@ exe one
 deploy install 2>&1 | tee "$T/log"
 if grep -q Warning "$T/log"; then exit 1; fi
 expect "exe after install" "$(served)" one
-expect "what the exe asks for" "$(served assist/latest.json)" "{\"version\": \"2.5.1+79\", \"platforms\": {\"windows-x64\": {\"urls\": [\"https://assist.test/download\"], \"sha256\": \"$(sha256sum < "$T/exe" | cut -c1-64)\"}}}"
-expect "Mac app" "$(served download/mac)" mac
+sum() { sha256sum | cut -c1-64; }
+entry() { echo "{\"version\": \"$1\", \"urls\": [\"https://assist.test/$2\"], \"sha256\": \"$(sum < "$3")\"}"; }
+expect "what the apps ask for" "$(served assist/latest.json)" \
+  "{\"platforms\": {\"windows-x64\": $(entry 2.5.1+79 download "$T/exe"), \"windows-x64-setup\": $(entry 2.5.1+79 download/setup "$T/setup"), \"macos-arm64\": $(entry 2.5.1+78 download/mac "$T/zip")}}"
+expect "installer" "$(served download/setup)" setup
+expect "Mac app" "$(curl -fsS --resolve "assist.test:443:$IP" https://assist.test/download/mac | sum)" "$(sum < "$T/zip")"
 grep -q "authenticator app" "$T/log"
 code
 expect "right code" "$(login "$used")" 200

@@ -1,5 +1,5 @@
 # Run only on the disposable Windows CI runner, before the ordinary host starts.
-param([Parameter(Mandatory)][string]$Exe)
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Setup)
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:RUNNER_TEMP 'Portable Assist'
 $name = 'TailRemote Assist (UDP)'
@@ -57,13 +57,20 @@ try {
     }
     # The same exe with a lower number in its version (VS_FIXEDFILEINFO).
     $older = Join-Path (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'Old Assist')).FullName 'TailRemote.exe'
-    $bytes = [IO.File]::ReadAllBytes($target)
-    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-    $at = $text.IndexOf("$([char]0xBD)$([char]0x04)$([char]0xEF)$([char]0xFE)$([char]0)$([char]0)$([char]1)$([char]0)", [StringComparison]::Ordinal)
-    if ($at -lt 0) { throw 'No version in the exe' }
-    [Array]::Clear($bytes, $at + 8, 8)
-    $bytes[$at + 10] = 1 # 1.0.0.0
-    [IO.File]::WriteAllBytes($older, $bytes)
+    function Find-Bytes([byte[]]$Bytes, [byte[]]$What) {
+        $latin = [Text.Encoding]::GetEncoding(28591)
+        $at = $latin.GetString($Bytes).IndexOf($latin.GetString($What), [StringComparison]::Ordinal)
+        if ($at -lt 0) { throw 'Not found in the exe' }
+        $at
+    }
+    function Save-Older([string]$From, [string]$To) {
+        $bytes = [IO.File]::ReadAllBytes($From)
+        $at = Find-Bytes $bytes (0xBD, 0x04, 0xEF, 0xFE, 0, 0, 1, 0)
+        [Array]::Clear($bytes, $at + 8, 8)
+        $bytes[$at + 10] = 1 # 1.0.0.0
+        [IO.File]::WriteAllBytes($To, $bytes)
+    }
+    Save-Older $target $older
     $first = Start-Process -FilePath $older -PassThru
     [void](Wait-Window 'TailRemoteHost' $older)
     [void](Wait-Window 'TailRemote.NativePanel' $older)
@@ -125,16 +132,20 @@ try {
     # Updating from the window. This copy asks a server on this machine instead of the real one.
     $url = "https://$env:TAILREMOTE_ASSIST_SERVER/assist/latest.json"
     $local = 'http://127.0.0.1:18080/latest.json'
-    $bytes = [IO.File]::ReadAllBytes($older)
-    $at = [Text.Encoding]::GetEncoding(28591).GetString($bytes).IndexOf(
-        [Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::Unicode.GetBytes($url)), [StringComparison]::Ordinal)
-    if ($at -lt 0 -or $local.Length -gt $url.Length) { throw 'Cannot point the exe at another server' }
-    [Text.Encoding]::Unicode.GetBytes($local.PadRight($url.Length, [char]0)).CopyTo($bytes, $at)
-    [IO.File]::WriteAllBytes($plain, $bytes)
+    if ($local.Length -gt $url.Length) { throw 'No room for the address' }
+    function Set-Server([string]$Path) {
+        $bytes = [IO.File]::ReadAllBytes($Path)
+        [Text.Encoding]::Unicode.GetBytes($local.PadRight($url.Length, [char]0)).CopyTo($bytes, (Find-Bytes $bytes ([Text.Encoding]::Unicode.GetBytes($url))))
+        [IO.File]::WriteAllBytes($Path, $bytes)
+    }
+    Copy-Item -LiteralPath $older -Destination $plain
+    Set-Server $plain
     $site = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'site')).FullName
     Copy-Item -LiteralPath $target -Destination "$site\download"
+    Copy-Item -LiteralPath $Setup -Destination "$site\setup"
     function Set-Latest([string]$Hash) {
-        @{ version = $env:FULL_VERSION; platforms = @{ 'windows-x64' = @{ urls = @('http://127.0.0.1:18080/download'); sha256 = $Hash } } } |
+        function Get-Entry([string]$File, [string]$Hash) { @{ version = $env:FULL_VERSION; urls = @("http://127.0.0.1:18080/$File"); sha256 = $Hash } }
+        @{ platforms = @{ 'windows-x64' = Get-Entry download $Hash; 'windows-x64-setup' = Get-Entry setup (Get-FileHash -LiteralPath $Setup).Hash } } |
             ConvertTo-Json -Depth 5 | Set-Content "$site\latest.json"
     }
     $server = Start-Process python -ArgumentList '-m', 'http.server', '18080', '--bind', '127.0.0.1', '--directory', "`"$site`"" -PassThru
@@ -160,6 +171,23 @@ try {
         [void](Wait-Window 'TailRemote.NativePanel' $plain)
         Wait-For 'the update to clean up' { !(Get-ChildItem "$env:windir\Temp" -Filter 'TailRemoteUpdate*') }
         Stop-App $plain
+        # The installed app, by its installer.
+        $installed = "$env:ProgramFiles\TailRemote\TailRemote.exe"
+        function Invoke-Setup([string]$File, [string[]]$Arguments) {
+            $p = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+            if (!$p.WaitForExit(90000) -or $p.ExitCode) { throw "$File $Arguments failed: $($p.ExitCode)" }
+        }
+        Invoke-Setup $Setup '/VERYSILENT', '--open-panel', '--no-remote-unlock'
+        Stop-App $installed
+        $released = (Get-FileHash -LiteralPath $installed).Hash
+        Save-Older $installed $installed
+        Set-Server $installed
+        Start-Process -FilePath $installed
+        [void](Wait-Window 'TailRemote.NativePanel' $installed)
+        Update-App
+        Wait-For 'the update of the installed app' { (Get-FileHash -LiteralPath $installed -ErrorAction Ignore).Hash -eq $released }
+        Stop-App $installed
+        Invoke-Setup $installed '--setup', '--uninstall', '/VERYSILENT'
     } finally { Stop-Process $server }
     Start-Process -FilePath $older
     [void](Wait-Window 'TailRemote.NativePanel' $older)
