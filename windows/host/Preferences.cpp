@@ -11,6 +11,7 @@
 #include "Standing.h"
 #include "TailHTTP.h"
 #include "Tailnet.h"
+#include "VirtualDisplay.h"
 #include "WinFs.h"
 #include "updater/Updater.h"
 
@@ -125,6 +126,7 @@ void dropUselessLoginEntry() {
     if (usesLoginTask()) removeValue(run, L"TailRemote");
 }
 void clearUserData() {
+    vdd::removeOwnDriver();
     removeFirewallRules();
     removeAssistRule();
     removeValue(run, L"TailRemote");

@@ -21,6 +21,8 @@ namespace {
 
 constexpr wchar_t kConfigDir[] = L"C:\\VirtualDisplayDriver";
 constexpr wchar_t kConfigFile[] = L"C:\\VirtualDisplayDriver\\vdd_settings.xml";
+constexpr wchar_t kOwnKey[] = L"SOFTWARE\\TailRemote";
+constexpr wchar_t kOwnDriver[] = L"InstalledVirtualDisplay";
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\MTTVirtualDisplayPipe";
 
 std::wstring toLowerWide(std::wstring s) {
@@ -666,6 +668,40 @@ bool removeVirtualDisplay(std::string& error) {
     return false;
 }
 
+void removeOwnDriver() {
+    DWORD own = 0, size = sizeof(own);
+    if (!isProcessElevated() || RegGetValueW(HKEY_LOCAL_MACHINE, kOwnKey, kOwnDriver, RRF_RT_REG_DWORD, nullptr,
+                                             &own, &size) != ERROR_SUCCESS || !own) return;
+    std::vector<std::wstring> packages;
+    HDEVINFO devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, nullptr, nullptr, 0);
+    if (devices == INVALID_HANDLE_VALUE) return;
+    SP_DEVINFO_DATA data{};
+    data.cbSize = sizeof(data);
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(devices, i, &data); ++i) {
+        wchar_t id[512]{}, driver[256]{}, inf[MAX_PATH]{};
+        if (!SetupDiGetDeviceRegistryPropertyW(devices, &data, SPDRP_HARDWAREID, nullptr, reinterpret_cast<PBYTE>(id),
+                                               sizeof(id) - sizeof(wchar_t), nullptr) ||
+            _wcsicmp(id, L"Root\\MttVDD") != 0) continue;
+        DWORD infSize = sizeof(inf);
+        if (SetupDiGetDeviceRegistryPropertyW(devices, &data, SPDRP_DRIVER, nullptr, reinterpret_cast<PBYTE>(driver),
+                                              sizeof(driver) - sizeof(wchar_t), nullptr) &&
+            RegGetValueW(HKEY_LOCAL_MACHINE,
+                         (std::wstring(L"SYSTEM\\CurrentControlSet\\Control\\Class\\") + driver).c_str(), L"InfPath",
+                         RRF_RT_REG_SZ, nullptr, inf, &infSize) == ERROR_SUCCESS &&
+            _wcsnicmp(inf, L"oem", 3) == 0) packages.emplace_back(inf);
+        BOOL restart = FALSE;
+        DiUninstallDevice(nullptr, devices, &data, 0, &restart);
+    }
+    SetupDiDestroyDeviceInfoList(devices);
+    wchar_t sysDir[MAX_PATH]{};
+    GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
+    const auto pnputil = fs::join(sysDir, L"pnputil.exe");
+    for (const auto& package : packages)
+        runHiddenProcess(pnputil, L"\"" + pnputil + L"\" /delete-driver " + package + L" /uninstall /force", 30000, nullptr);
+    fs::removeAll(kConfigDir);
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kOwnDriver);
+}
+
 bool isProcessElevated() {
     return fs::isCurrentProcessElevated();
 }
@@ -748,6 +784,11 @@ int runInstallVddDetailed(const std::vector<std::wstring>& args, std::string* de
         OutputDebugStringA((detail + "\n").c_str());
         if (detailOut) *detailOut = std::move(detail);
         return static_cast<int>(policy::encodeVddInstallExit(effectiveStage, effectiveErr));
+    }
+
+    if (!wasInstalled) {
+        const DWORD own = 1;
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kOwnDriver, REG_DWORD, &own, sizeof(own));
     }
 
     // 5. If initialCount > 0, wait for the virtual display to attach and apply the requested mode.

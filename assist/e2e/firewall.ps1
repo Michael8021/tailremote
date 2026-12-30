@@ -113,6 +113,49 @@ try {
         [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemoteHost' $Path), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
         Wait-For 'the app to quit' { !(Get-Process TailRemote -ErrorAction Ignore) }
     }
+    # Everything an app can leave on a PC. Somewhere new to write to belongs in here.
+    function Get-Traces {
+        $software = 'Software\Microsoft\Windows\CurrentVersion'
+        $names = {
+            param($Kind, $Path, $Filter = '*')
+            Get-ChildItem -LiteralPath $Path -Filter $Filter -Force -ErrorAction Ignore | ForEach-Object { "$Kind $($_.Name)" }
+        }
+        @(
+            Get-CimInstance Win32_Service | ForEach-Object { 'service ' + ($_.Name -replace '_[0-9a-f]{4,}$') }
+            Get-ScheduledTask -TaskPath '\' -ErrorAction Ignore | ForEach-Object { "task $($_.TaskName)" }
+            $policy.Rules | ForEach-Object { "firewall $($_.Name)" }
+            Get-PnpDevice -Class Display -ErrorAction Ignore | ForEach-Object { "device $($_.InstanceId)" }
+            pnputil /enum-drivers | Select-String '\.inf' | ForEach-Object { "driver $("$_".Trim())" }
+            & $names 'drive' "$env:SystemDrive\"
+            foreach ($path in $env:ProgramFiles, $env:ProgramData, $env:LOCALAPPDATA, $env:APPDATA, "$env:PUBLIC\Desktop",
+                "$env:ProgramData\Microsoft\Windows\Start Menu\Programs") { & $names $path $path }
+            foreach ($path in $env:TEMP, "$env:windir\Temp") { & $names $path $path '*TailRemote*' }
+            foreach ($path in 'HKLM:\Software', 'HKCU:\Software', "HKLM:\$software\Uninstall") { & $names $path $path }
+            foreach ($path in "HKLM:\$software\Run", "HKCU:\$software\Run", "HKLM:\$software\Policies\System",
+                'HKLM:\System\CurrentControlSet\Control\Session Manager\Environment') {
+                $key = Get-Item -LiteralPath $path -ErrorAction Ignore
+                if ($key) { $key.GetValueNames() | ForEach-Object { "$path $_ = $($key.GetValue($_))" } }
+            }
+        ) | Sort-Object -Unique
+    }
+    function Assert-NoTraces([string[]]$Before, [string]$What) {
+        $deadline = (Get-Date).AddSeconds(40)
+        do {
+            Start-Sleep 1
+            $changes = @(Compare-Object $Before (Get-Traces) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+        } while ($changes -and (Get-Date) -lt $deadline)
+        if ($changes) { throw "Uninstalling $What did not put everything back:`n$($changes -join "`n")" }
+        Write-Host "Uninstalling $What left no trace"
+    }
+    # The virtual display is a driver that the app downloads when it is wanted.
+    $driver = Join-Path $env:RUNNER_TEMP 'vdd.zip'
+    $source = Get-Content -Raw "$PSScriptRoot/../../windows/host/VirtualDisplayPackage.cpp"
+    Invoke-WebRequest ([regex]::Match($source, 'https://github\.com/[^"]+\.zip').Value) -OutFile $driver
+    function Install-Driver([string]$Path) {
+        $p = Start-Process -FilePath $Path -ArgumentList '--install-vdd', "`"$driver`"", '0', '1920', '1080' -PassThru
+        if (!$p.WaitForExit(60000) -or $p.ExitCode) { throw "Installing the virtual display failed: $($p.ExitCode)" }
+        if (!(Get-PnpDevice -Class Display | Where-Object HardwareID -contains 'Root\MttVDD')) { throw 'No virtual display driver' }
+    }
     # A new download next to the older one takes its place and its name, and leaves other files alone.
     $downloads = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'Downloads')).FullName
     $plain = Join-Path $downloads 'TailRemote.exe'
@@ -178,6 +221,9 @@ try {
             $p = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
             if (!$p.WaitForExit(90000) -or $p.ExitCode) { throw "$File $Arguments failed: $($p.ExitCode)" }
         }
+        # What the single exe above left, as nobody uninstalled it.
+        Remove-Item 'HKLM:\Software\TailRemote', 'HKCU:\Software\TailRemote', "$env:ProgramData\TailRemote", "$env:LOCALAPPDATA\TailRemote" -Recurse -Force -ErrorAction Ignore
+        $before = Get-Traces
         Invoke-Setup $Setup '/VERYSILENT', '--open-panel', '--no-remote-unlock'
         Stop-App $installed
         function Test-InstalledTask {
@@ -216,14 +262,9 @@ try {
         [void](Wait-Window 'TailRemote.NativePanel' $installed)
         Press RemoteUnlock
         Wait-For 'remote unlock of the installed app' { (Get-Unlock).State -eq 'Running' }
+        Install-Driver $installed
         [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemoteHost' $installed), 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
-        Wait-For 'the installed app to delete itself' { !(Test-Path (Split-Path $installed)) }
-        if ((Get-Task) -or (Get-Unlock)) { throw 'The installed app would still start by itself' }
-        foreach ($left in 'HKLM:\Software\TailRemote', 'HKCU:\Software\TailRemote', "$env:ProgramData\TailRemote", "$env:LOCALAPPDATA\TailRemote",
-            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TailRemote', "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\TailRemote.lnk") {
-            if (Test-Path -LiteralPath $left) { throw "The installed app left behind: $left" }
-        }
-        if ($policy.Rules | Where-Object { $_.Name -like 'TailRemote (*' }) { throw 'The installed app left its firewall rules' }
+        Assert-NoTraces $before 'the installed app'
     } finally { Stop-Process $server }
     Start-Process -FilePath $older
     [void](Wait-Window 'TailRemote.NativePanel' $older)
@@ -256,6 +297,7 @@ try {
     # Uninstalling leaves nothing, whatever the folder is called and whatever is turned on.
     $gone = Join-Path (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'A & B %TEMP% ^ (1)!')).FullName 'TailRemote (1).exe'
     Copy-Item -LiteralPath $target -Destination $gone
+    $before = Get-Traces
     $p = Start-Process -FilePath $gone -PassThru
     $h = Wait-Window 'TailRemoteHost' $gone
     [void](Wait-Window 'TailRemote.NativePanel' $gone)
@@ -266,13 +308,11 @@ try {
     Press RemoteUnlock
     Wait-For 'remote unlock' { Test-Unlock }
     Wait-For 'the first app to quit' { $p.HasExited }
+    Install-Driver $gone
     $h = Wait-Window 'TailRemoteHost' $gone
     [void][Assist.Window]::PostMessageW($h, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
     Wait-For 'the exe to delete itself' { !(Test-Path -LiteralPath $gone) }
-    if ((Get-Task) -or (Get-Unlock)) { throw 'It would still start by itself' }
-    foreach ($left in $gone, (Split-Path $standing), 'HKLM:\Software\TailRemote', "$env:ProgramData\TailRemote", "$env:LOCALAPPDATA\TailRemote", 'HKCU:\Software\TailRemote') {
-        if (Test-Path -LiteralPath $left) { throw "Left behind: $left" }
-    }
+    Assert-NoTraces $before 'the single exe'
     if (!(Test-Path -LiteralPath $target)) { throw 'It deleted another exe' }
     Write-Host 'Verified taking over from an older exe, a new download, an update, starting by itself, quitting and uninstalling'
 } finally {

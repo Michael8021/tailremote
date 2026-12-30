@@ -58,6 +58,9 @@ bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error);
 // Removes active virtual display (sets count=0 and reloads driver).
 bool removeVirtualDisplay(std::string& error);
 
+// Uninstalling: takes the driver out of Windows again, if it was this app that put it there.
+void removeOwnDriver();
+
 // Returns true if the current process is elevated (Administrator or LocalSystem).
 bool isProcessElevated();
 

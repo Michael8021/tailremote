@@ -159,9 +159,23 @@ void stopChild(HANDLE& child, HANDLE stopEvent) {
     if (stopEvent) ResetEvent(stopEvent);
 }
 
+constexpr wchar_t kPolicyKey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+constexpr wchar_t kValueName[] = L"SoftwareSASGeneration";
+constexpr wchar_t kOwnKey[] = L"SOFTWARE\\TailRemote";
+constexpr wchar_t kOwnPolicy[] = L"SetSoftwareSAS";
+
+// Puts back what ensureSoftwareSasPolicy changed, and nothing that somebody else set.
+void removeOwnSasPolicy() {
+    DWORD own = 0, size = sizeof(own);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kOwnKey, kOwnPolicy, RRF_RT_REG_DWORD, nullptr, &own, &size) != ERROR_SUCCESS) return;
+    DWORD current = 0;
+    size = sizeof(current);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kPolicyKey, kValueName, RRF_RT_REG_DWORD, nullptr, &current, &size) == ERROR_SUCCESS &&
+        current == own) RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kPolicyKey, kValueName);
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kOwnPolicy);
+}
+
 bool ensureSoftwareSasPolicy() {
-    constexpr wchar_t kPolicyKey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
-    constexpr wchar_t kValueName[] = L"SoftwareSASGeneration";
     DWORD current = 0;
     DWORD size = sizeof(current);
     const LSTATUS st = RegGetValueW(
@@ -174,6 +188,7 @@ bool ensureSoftwareSasPolicy() {
         return false;
     }
     const DWORD desired = 1;
+    RegSetKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kOwnPolicy, REG_DWORD, &desired, sizeof(desired));
     return RegSetKeyValueW(
         HKEY_LOCAL_MACHINE, kPolicyKey, kValueName,
         REG_DWORD, &desired, sizeof(desired)) == ERROR_SUCCESS;
@@ -576,6 +591,7 @@ int uninstallService() {
             return static_cast<int>(packSetupError(SetupStage::ServiceRemove, err));
         }
     }
+    removeOwnSasPolicy();
     if (isSingleExe() && !installedBesides()) removeFirewallRules(); // The service added them.
     return 0;
 }

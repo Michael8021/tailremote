@@ -12,7 +12,14 @@ wait_for() {
     for _ in {1..60}; do "$@" && return; sleep 0.5; done
     echo "Timed out: $what" >&2; exit 1
 }
+traces() {
+    find "$HOME/Library" "$HOME/.local" /Library /Applications /usr/local /opt/homebrew/bin -maxdepth 5 \
+        \( -iname '*tailremote*' -o -iname '*reddawn*' \) 2>/dev/null | sort
+}
 [[ ! -e "$app" ]]
+rm -rf "$support" # Of the tests before.
+defaults delete $id 2>/dev/null || true
+before=$(traces)
 pkill -x TailRemote || true
 ditto "$1" "$app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
@@ -57,5 +64,7 @@ gone() { [[ ! -e "$app" && ! -e "$support" ]]; }
 wait_for 'the app to delete itself' gone
 if pgrep -x TailRemote; then echo 'Still running' >&2; exit 1; fi
 if defaults read $id 2>/dev/null; then echo 'Preferences are left' >&2; exit 1; fi
+left=$(comm -13 <(echo "$before") <(traces))
+[[ -z $left ]] || { echo "Left behind: $left" >&2; exit 1; }
 [[ $(rows) == 0 ]] || { echo 'Permissions are left' >&2; exit 1; }
 echo 'Uninstalled without a trace'

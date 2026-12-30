@@ -343,7 +343,7 @@ bool launchAtLogin();
 void ensureDefaultLaunchAtLogin();
 // Earlier versions of the single exe left an entry in the Run key that Windows does not start.
 void dropUselessLoginEntry();
-// Settings, startup entry, firewall rules and pasted files. Call it last, when nothing uses them.
+// Settings, startup entry, firewall rules, virtual display and pasted files. Call it last, when nothing uses them.
 void clearUserData();
 std::string resolvedLanguage();
 std::string skippedUpdateVersion();
