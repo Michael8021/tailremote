@@ -152,6 +152,10 @@ install_server() {
       used=$(ss -Hlnptu "( sport = :3478 or sport = :8790 or ( sport >= :30100 and sport <= :30140 ) )")
       [ -z "$used" ] || { echo "Other programs use the ports it needs:" >&2; echo "$used" >&2; exit 1; }
     fi
+    if ! systemctl is-active --quiet nginx; then
+      used=$(ss -Hlntp "( sport = :80 or sport = :443 )")
+      [ -z "$used" ] || { echo "Nginx needs TCP 80 and 443, but other programs use them:" >&2; echo "$used" >&2; exit 1; }
+    fi
     [ "$(cut -f1 /proc/sys/net/ipv4/ip_local_port_range)" -gt 30140 ] || echo "Warning: temporary ports of the system overlap 30100-30140."
     packages="nginx"; [ -n "$CERT_DIR" ] || packages="nginx certbot"
     export DEBIAN_FRONTEND=noninteractive
