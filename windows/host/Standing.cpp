@@ -71,6 +71,34 @@ bool readLoginTask() {
            SUCCEEDED(task->get_Enabled(&enabled)) && enabled != VARIANT_FALSE;
 }
 
+// The new file belongs to the folder it is in, and not to the internet it came from.
+bool copySelf(const std::wstring& target) {
+    DeleteFileW(target.c_str());
+    if (!CopyFileW(executablePath().c_str(), target.c_str(), TRUE)) return false;
+    DeleteFileW((target + L":Zone.Identifier").c_str());
+    return true;
+}
+
+// A process that was just told to end holds its file for a moment.
+bool moveOver(const std::wstring& from, const std::wstring& to) {
+    for (int i = 0; i < 100; ++i) {
+        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        Sleep(100);
+    }
+    DeleteFileW(from.c_str());
+    return false;
+}
+
+// "TailRemote.exe" or "TailRemote (1).exe"; what people named themselves is theirs.
+bool isDownloadName(const std::wstring& name) {
+    constexpr std::wstring_view start = L"TailRemote", end = L".exe";
+    if (name.size() < start.size() + end.size() || _wcsnicmp(name.c_str(), start.data(), start.size()) != 0 ||
+        _wcsicmp(name.c_str() + name.size() - end.size(), end.data()) != 0) return false;
+    const auto number = name.substr(start.size(), name.size() - start.size() - end.size());
+    return number.empty() || (number.size() > 3 && number.starts_with(L" (") && number.back() == L')' &&
+                              number.find_first_not_of(L"0123456789", 2) == number.size() - 1);
+}
+
 // The panel asks every two seconds.
 std::atomic_int taskState = -1;
 } // namespace
@@ -112,15 +140,41 @@ bool placeStandingCopy() {
     if (!fs::ensureProtectedDirectory(fs::parentPath(target), fs::kProtectedInstallDirSddl)) return false;
     if (fs::exists(target) && fileVersion(target) >= fileVersion(own)) return fs::isTrustedServiceExecutable(target);
     const auto fresh = target + L".new";
-    DeleteFileW(fresh.c_str());
-    if (!fs::copyFileNoReparse(own, fresh) || !fs::applyProtectedInstallSecurity(fresh, false)) return false;
-    // A process that was just told to end holds its file for a moment.
-    for (int i = 0; i < 50; ++i) {
-        if (MoveFileExW(fresh.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-        Sleep(100);
+    return copySelf(fresh) && fs::applyProtectedInstallSecurity(fresh, false) && moveOver(fresh, target);
+}
+
+bool isSingleExe(const std::wstring& path) {
+    HMODULE image = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!image) return false;
+    const bool single = FindResourceW(image, L"WEB_INDEX_HTML", RT_RCDATA) != nullptr;
+    FreeLibrary(image);
+    return single;
+}
+
+bool replaceExe(const std::wstring& target) {
+    const auto fresh = target + L".new";
+    return copySelf(fresh) && moveOver(fresh, target);
+}
+
+std::wstring replaceOlderDownloads() {
+    const auto own = executablePath();
+    const auto dir = fs::parentPath(own);
+    const auto version = fileVersion(own);
+    if (!version || runsAsStandingCopy() || !isDownloadName(fs::filename(own))) return {};
+    std::vector<std::wstring> older;
+    fs::forEachDirEntry(dir, [&](const fs::DirEntry& entry) {
+        const auto path = fs::join(dir, entry.name);
+        if (entry.isRegularFile() && isDownloadName(entry.name) && _wcsicmp(path.c_str(), own.c_str()) != 0 &&
+            isSingleExe(path) && fileVersion(path) && fileVersion(path) <= version) older.push_back(path);
+        return true;
+    });
+    if (older.empty()) return {};
+    for (const auto& path : older) {
+        for (int i = 0; i < 30 && !DeleteFileW(path.c_str()) && fileVersion(path) < version; ++i) Sleep(100);
     }
-    DeleteFileW(fresh.c_str());
-    return false;
+    const auto plain = fs::join(dir, L"TailRemote.exe");
+    // Windows lets a running program be renamed, but it goes on under its old path.
+    return !fs::exists(plain) && MoveFileW(own.c_str(), plain.c_str()) ? plain : std::wstring{};
 }
 
 void refreshStandingCopy() {

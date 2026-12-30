@@ -13,8 +13,10 @@ export CURL_CA_BUNDLE=$T/ca.pem
 printf '%s\n' 'SSH="sudo bash -c"' DOMAIN=assist.test "PUBLIC_IP=$IP" CERT_DIR=/etc/assist-test "EXE=$T/exe" "MAC_ZIP=$T/zip" > "$T/env"
 echo mac > "$T/zip"
 
+# What it needs to be of an exe: a version. The first line says which one it is.
+exe() { printf '%s\n\xbd\x04\xef\xfe\0\0\1\0\5\0\2\0\x4f\0\1\0' "$1" > "$T/exe"; }
 deploy() { assist/deploy/deploy.sh "$T/env" "$@"; }
-served() { curl -fsS --resolve "assist.test:443:$IP" "https://assist.test/download${1:-}"; }
+served() { curl -fsS --resolve "assist.test:443:$IP" "https://assist.test/${1:-download}" | head -1 | tr -d "\0"; }
 login() {
   curl -sS -o /dev/null -w '%{http_code}' --resolve "assist.test:443:$IP" -H 'Origin: https://assist.test' \
     -H 'Content-Type: application/json' -d "{\"code\":\"$1\"}" https://assist.test/assist/login
@@ -32,11 +34,12 @@ print("%06d" % ((struct.unpack(">I", mac[at:at + 4])[0] & 0x7fffffff) % 1000000)
 }
 expect() { [ "$2" = "$3" ] || { echo "$1: $2 instead of $3" >&2; exit 1; }; echo "ok: $1"; }
 
-echo one > "$T/exe"
+exe one
 deploy install 2>&1 | tee "$T/log"
 if grep -q Warning "$T/log"; then exit 1; fi
 expect "exe after install" "$(served)" one
-expect "Mac app" "$(served /mac)" mac
+expect "what the exe asks for" "$(served assist/latest.json)" "{\"version\": \"2.5.1+79\", \"platforms\": {\"windows-x64\": {\"urls\": [\"https://assist.test/download\"], \"sha256\": \"$(sha256sum < "$T/exe" | cut -c1-64)\"}}}"
+expect "Mac app" "$(served download/mac)" mac
 grep -q "authenticator app" "$T/log"
 code
 expect "right code" "$(login "$used")" 200
@@ -51,7 +54,7 @@ deploy trace off
 
 git config user.name test && git config user.email test@example.com
 git commit -q --allow-empty -m "Another commit, the same relay"
-echo two > "$T/exe"
+exe two
 started=$(systemctl show -p ExecMainStartTimestampMonotonic tailremote-assist)
 deploy update
 expect "exe after update" "$(served)" two
@@ -59,7 +62,7 @@ expect "same relay keeps running" "$(systemctl show -p ExecMainStartTimestampMon
 
 sed -i 's/^\tflag.Parse()$/\tflag.Parse()\n\tos.Exit(1)/' assist/relay/main.go
 git commit -qam broken
-echo three > "$T/exe"
+exe three
 if deploy update; then echo "A broken relay was accepted" >&2; exit 1; fi
 expect "exe after a broken update" "$(served)" two
 code

@@ -544,7 +544,8 @@ void startUpdateInstall() {
     DWORD pid = GetCurrentProcessId();
     std::thread([owner, fallbackInfo, lang, pid] {
         bool hostReachable = false;
-        auto started = startHostUpdateInstall(true, pid, hostReachable);
+        // Fork: with remote unlock the host runs as the system and has another exe than this window.
+        auto started = tv::isSingleExe() ? std::nullopt : startHostUpdateInstall(true, pid, hostReachable);
         auto result = std::make_unique<tv::updater::ApplyResult>();
         if (started) {
             bool sawInstalling = false;

@@ -4,6 +4,8 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "ProtectedFs.h"
+#include "Standing.h"
+#include "Tailnet.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -456,7 +458,8 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
         res.error = "Could not prepare update folder";
         return res;
     }
-    const std::wstring filename = info.isSetup
+    const bool single = isSingleExe();
+    const std::wstring filename = single ? L"TailRemote.exe" : info.isSetup
         ? (L"TailRemote-" + i18n::toWide(info.version) + L"-setup.exe")
         : (L"TailRemote-" + i18n::toWide(info.version) + L"-portable.zip");
     const auto downloadPath = fs::join(updateDir, filename);
@@ -498,6 +501,30 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
     if (actualSha.empty() || detail::toLowerAscii(actualSha) != detail::toLowerAscii(info.sha256)) {
         fs::removeAll(updateDir);
         res.error = "SHA-256 verification failed";
+        return res;
+    }
+
+    if (single) {
+        const auto self = executablePath();
+        if (!isSingleExe(downloadPath) || fileVersion(downloadPath) <= fileVersion(self)) {
+            fs::removeAll(updateDir);
+            res.error = "Downloaded update file is invalid";
+            return res;
+        }
+        if (onStage) onStage(ApplyStage::Installing);
+        // It ends this app, takes its place, starts it again and deletes itself.
+        const std::wstring params = L"--replace-exe \"" + self + (relaunchPanel ? L"\" 1" : L"\" 0");
+        SHELLEXECUTEINFOW sei{sizeof sei};
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        sei.lpFile = downloadPath.c_str();
+        sei.lpParameters = params.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&sei)) {
+            fs::removeAll(updateDir);
+            res.error = "Could not start the update";
+            return res;
+        }
+        res.ok = waitForInstallerProcess(sei.hProcess, res.error);
         return res;
     }
 

@@ -368,6 +368,14 @@ void finishClosingPanelForQuit() {
     }
 }
 
+void closeRunningApp() {
+    std::vector<DWORD> closed;
+    closeOpenPanelsForPort(trayApiPort(), closed);
+    closeExistingTrayAndWait(10000);
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    while (isPanelMutexPresent(trayApiPort()) && GetTickCount64() < deadline) Sleep(25);
+}
+
 // An older single exe that still runs would open its own window and leave this one unused.
 // It is asked to quit, never killed; an installed copy is left alone.
 void replaceOlderSingleExe() {
@@ -381,17 +389,9 @@ void replaceOlderSingleExe() {
     CloseHandle(process);
     if (!named) return;
     path.resize(length);
-    HMODULE image = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-    if (!image) return;
-    const bool single = FindResourceW(image, L"WEB_INDEX_HTML", RT_RCDATA) != nullptr;
-    FreeLibrary(image);
     const uint64_t running = tv::fileVersion(path);
-    if (!single || !running || running >= tv::fileVersion(tv::executablePath())) return;
-    std::vector<DWORD> closed;
-    closeOpenPanelsForPort(trayApiPort(), closed);
-    closeExistingTrayAndWait(10000);
-    const ULONGLONG deadline = GetTickCount64() + 3000;
-    while (isPanelMutexPresent(trayApiPort()) && GetTickCount64() < deadline) Sleep(25);
+    if (!running || running >= tv::fileVersion(tv::executablePath()) || !tv::isSingleExe(path)) return;
+    closeRunningApp();
 }
 
 void quitApp(HWND window) {
@@ -414,12 +414,12 @@ bool canUninstall() {
 
 // A running exe cannot delete itself, so a hidden command prompt does it once this process is gone.
 // The path goes in a variable: a folder name may hold characters that mean something to it.
-void deleteOwnExe() {
+void deleteOwnExe(bool folderToo) {
     const std::wstring exe = tv::executablePath();
     wchar_t system[MAX_PATH]{};
     if (exe.empty() || !GetSystemDirectoryW(system, MAX_PATH)) return;
     SetEnvironmentVariableW(L"TAILREMOTE_EXE", exe.c_str());
-    if (tv::runsAsStandingCopy()) SetEnvironmentVariableW(L"TAILREMOTE_DIR", tv::fs::parentPath(exe).c_str());
+    if (folderToo) SetEnvironmentVariableW(L"TAILREMOTE_DIR", tv::fs::parentPath(exe).c_str());
     const std::wstring cmd = std::wstring(system) + L"\\cmd.exe";
     std::wstring line = L"\"" + cmd + L"\" /d /v:on /s /c \"for /l %i in (1,1,30) do @if exist \"!TAILREMOTE_EXE!\" "
                         L"(del /f /q \"!TAILREMOTE_EXE!\" & ping -n 2 127.0.0.1)"
@@ -429,6 +429,30 @@ void deleteOwnExe() {
     if (!CreateProcessW(cmd.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, system, &si, &pi)) return;
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+}
+
+void startApp(const std::wstring& exe, const std::wstring& args) {
+    SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.fMask = SEE_MASK_NOASYNC;
+    sei.lpFile = exe.c_str();
+    sei.lpParameters = args.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&sei);
+}
+
+// The downloaded update is started with this: it takes the place of the exe that fetched it.
+int runReplaceExe(const std::wstring& target, bool openPanel) {
+    const uint64_t version = tv::fileVersion(tv::executablePath());
+    if (!tv::isSingleExe() || !tv::isSingleExe(target) || tv::fileVersion(target) >= version) return 1;
+    closeRunningApp();
+    if (_wcsicmp(target.c_str(), tv::standingExe().c_str()) == 0) tv::refreshStandingCopy();
+    else tv::replaceExe(target);
+    const bool done = tv::fileVersion(target) == version;
+    // With remote unlock a viewer may have asked for it, and then this runs as the system. The service is
+    // back by now; a window or tray icon must not have those rights.
+    if (tv::fs::currentUserSidString() != L"S-1-5-18") startApp(target, openPanel ? L"" : L"--tray");
+    deleteOwnExe(true);
+    return done ? 0 : 1;
 }
 
 LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
@@ -524,6 +548,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
                 LocalFree(wargv);
                 return tv::updater::runApplyUpdate(uargs);
             }
+            if (wargc == 4 && std::wstring_view(wargv[1]) == L"--replace-exe") {
+                const std::wstring target = wargv[2];
+                const bool openPanel = std::wstring_view(wargv[3]) == L"1";
+                LocalFree(wargv);
+                return runReplaceExe(target, openPanel);
+            }
             if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--install-vdd") {
                 std::vector<std::wstring> vargs;
                 for (int i = 1; i < wargc; ++i) vargs.emplace_back(wargv[i]);
@@ -578,6 +608,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     if (arg != L"--tray" && tv::isSingleExe()) {
         replaceOlderSingleExe();
         tv::refreshStandingCopy();
+        if (const auto renamed = tv::replaceOlderDownloads(); !renamed.empty()) {
+            startApp(renamed, args ? args : L"");
+            return 0;
+        }
     }
     const bool managedService = tv::serviceManaged();
     const bool serviceMode = managedService || isServiceHostRunning();
@@ -698,6 +732,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     }
     CloseHandle(traySingle);
     if (hostSingle) CloseHandle(hostSingle);
-    if (uninstallRequested) deleteOwnExe();
+    if (uninstallRequested) deleteOwnExe(tv::runsAsStandingCopy());
     return result;
 }

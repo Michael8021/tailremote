@@ -78,7 +78,7 @@
 - 提交用 GitHub noreply 邮箱。新克隆后先 `git config user.email <noreply 地址>`，推送前用 `git log --format=%ae main..` 核对。推错后强推覆盖不算删除：旧提交仍能按编号打开，只有 GitHub 客服能清掉。
 - GitHub 会因用量暂停 fork 的 Actions（2026-12-29 遇到）：推送后没有任务，手动触发报 422 “Actions has been disabled”，而设置接口仍显示已启用。要由仓库主人在网页的 Actions 标签里重新启用，再手动触发一次。所以攒一组改动再推，不要每改一处就推。
 - 只推 `assist` 和 `main`，不要用 `git push --mirror`：编辑器会在本地 `refs/` 下存检查点，里面有域名写进源码时的旧内容。
-- 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，合并时保留。Mac 的在 `Updater.swift`。
+- 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，合并时保留。单 exe 改问我们自己的 `/assist/latest.json`（见“防火墙、启动、卸载”），安装版仍不检查。Mac 的在 `Updater.swift`。
 - Mac 版：先 `tailrtc/scripts/build_mbedtls_min.sh`，再 `macos/build.sh --release`。
   - 给 `tailrtc/src` 加 C 文件时，要在 `macos/Sources/CTailRTC` 加对应的 `rtc_*.c`，否则只有 Mac 链接失败。Actions 的 `macos` 任务会查出来。
   - 临时签名每次换版本都要重新授权屏幕录制和辅助功能。所以构建后再跑 `assist/deploy/macsign.sh <app> <证书目录>`，用固定的自签名证书签。证书在仓库外单独的钥匙串里，不用设为受信任；`codesign --keychain` 找不到它，必须临时放进钥匙串搜索列表。证书丢了就要重新授权一次。
@@ -262,9 +262,12 @@
     - Windows 登录时不启动 Run 项里要提权的程序，所以开机自启用计划任务 `TailRemote`（最高权限，不弹 UAC）。任务默认低优先级、用电池时不跑、三天后结束，都要改掉。没有管理员账户时仍用 Run 项。
     - 远程解锁是原版的服务，指向副本。和安装版一样，它会放行 UDP 和直连 TCP；关掉时一起删。
     - 打开更新的单 exe 时，会把旧副本和服务一起换成新版。以后自启的是副本，删掉“下载”里的文件不影响；要全部清掉，点托盘的“卸载”。
+    - 从网上来的文件带“来源标记”，复制自己时要去掉，否则双击或启动时会再弹 SmartScreen。源文件可能在 OneDrive 里（带重解析点属性），所以不能用 `copyFileNoReparse`。
     - 装有安装版时，单 exe 不显示这两项（已开的“远程解锁”仍可关），因为服务和设置是共用的；装安装版时会清掉副本和任务。
   - 有了权限后，防火墙规则会静默添加，所以原版在启动时自动放行直连 TCP 的那次同步要跳过（`Host.cpp`），否则没人要求也会开端口，还会抢走安装版的规则。
   - 旧的单 exe 还开着时打开新的，新的会让旧的正常退出再接替（`replaceOlderSingleExe`，正在进行的协助会断）；不强杀，不动安装版。以前是新的自己退出，弹出来的仍是旧版。
+  - 单 exe 的更新：`deploy.sh` 把 exe 的版本和 SHA-256 写进 `/assist/latest.json`；程序启动时和之后每小时问一次，有新版只提醒（左下角图标、托盘菜单），点了才换，不自动更新（用户决定：会断开协助，而且网站被改就等于拿到所有人的管理员权限）。下载的新 exe 用 `--replace-exe` 启动，由它关掉旧程序、换掉文件、重新打开，再删掉自己。服务器地址编译在程序里，不能用环境变量改，否则普通程序能借它拿到管理员权限。协助用的 `serve()` 不检查更新，免得协助方看到。
+  - 浏览器会把再次下载的存成 `TailRemote (1).exe`。新的打开时，删掉同一文件夹里同名带编号的旧单 exe，自己改回 `TailRemote.exe` 再重新启动（正在运行的程序能改名，但自己仍以为是旧路径）。用户自己起的名字和别的文件不动。
   - 从程序里打开浏览器要经过桌面进程（`openFromDesktop`），否则浏览器也带管理员权限。
   - 没有管理员权限时的退路在 `InputBlock.cpp`：按下鼠标或键盘时检查，被挡就自己开一个看不见的窗口，最小化再还原，它就能到最前面，再把前台交给桌面，同时让网页提示。直接 `SetForegroundWindow`、`ToggleDesktop`、新开资源管理器窗口都没用（真机试过）。由 `test_input_block` 守着。
   - UAC 确认框和锁屏在安全桌面上，有管理员权限也操作不了，只能提示对方自己点。

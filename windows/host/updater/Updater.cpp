@@ -1,6 +1,7 @@
 #include "Updater.h"
 #include "UpdaterInternal.h"
 #include "HttpClient.h"
+#include "Tailnet.h"
 #include "WinFs.h"
 #include <windows.h>
 #include "Json.h"
@@ -14,6 +15,10 @@
 #include <optional>
 #include <thread>
 #include <vector>
+
+#ifndef TV_ASSIST_SERVER
+#define TV_ASSIST_SERVER ""
+#endif
 
 namespace tv::updater {
 namespace detail {
@@ -56,6 +61,7 @@ namespace {
 struct SemVer {
     int major = 0, minor = 0, patch = 0;
     std::string prerelease;
+    int build = 0;
     bool valid = false;
 };
 
@@ -63,7 +69,10 @@ SemVer parseSemVer(std::string s) {
     SemVer v;
     if (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.erase(s.begin());
     auto plus = s.find('+');
-    if (plus != std::string::npos) s.erase(plus);
+    if (plus != std::string::npos) {
+        v.build = std::atoi(s.c_str() + plus + 1);
+        s.erase(plus);
+    }
     auto dash = s.find('-');
     if (dash != std::string::npos) {
         v.prerelease = s.substr(dash + 1);
@@ -137,7 +146,8 @@ bool isNewerVersion(const std::string& remote, const std::string& current) {
     if (r.patch != c.patch) return r.patch > c.patch;
     // Stable release > prerelease for same numeric version
     if (r.prerelease.empty() != c.prerelease.empty()) return r.prerelease.empty();
-    return r.prerelease > c.prerelease;
+    if (r.prerelease != c.prerelease) return r.prerelease > c.prerelease;
+    return r.build > c.build;
 }
 
 bool isInstalledBuild() {
@@ -153,19 +163,27 @@ bool isInstalledBuild() {
     return false;
 }
 
+// Not to be changed from outside, unlike the server for assistance: what comes from there gets
+// administrator rights. The end to end test writes another address into a copy of the exe.
+static std::wstring singleExeManifest() {
+    static const wchar_t* const volatile url = L"https://" TV_ASSIST_SERVER L"/assist/latest.json";
+    return sizeof(TV_ASSIST_SERVER) > 1 && isSingleExe() ? std::wstring(url) : std::wstring();
+}
+
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::string& skippedVersion,
                             const std::wstring& manifestUrlOverride) {
     CheckResult res;
     res.currentVersion = currentVersion();
-    if (manifestUrlOverride.empty()) {
+    const std::wstring url = manifestUrlOverride.empty() ? singleExeManifest() : manifestUrlOverride;
+    if (isSingleExe()) res.currentVersion = displayVersion();
+    if (url.empty()) {
         // Fork: the upstream feed would replace this build with one without remote assist.
         res.ok = true;
         return res;
     }
 
     std::string body, err;
-    const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
     if (!httpGetToString(url, body, err)) {
         res.error = err;
         return res;
@@ -267,6 +285,7 @@ struct RemoteManager::Impl {
     int activeCallbacks = 0;
     RemoteSnapshot state;
     std::optional<UpdateInfo> lastAvailable;
+    bool disabled = false;
     bool checking = false;
     bool installPending = false;
     std::string lastLanguage = "en";
@@ -338,6 +357,11 @@ void RemoteManager::setOnStateChanged(StateCallback cb) {
     }
 }
 
+void RemoteManager::disable() {
+    std::lock_guard lock(impl_->mutex);
+    impl_->disabled = true;
+}
+
 RemoteSnapshot RemoteManager::snapshot() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->snapshotLocked();
@@ -358,7 +382,7 @@ void RemoteManager::checkIfStale(const std::string& resolvedLang, const std::str
 void RemoteManager::checkAsync(const std::string& resolvedLang, const std::string& skippedVersion) {
     {
         std::lock_guard lock(impl_->mutex);
-        if (impl_->checking || impl_->installPending ||
+        if (impl_->disabled || impl_->checking || impl_->installPending ||
             impl_->state.phase == RemotePhase::Downloading ||
             impl_->state.phase == RemotePhase::Verifying ||
             impl_->state.phase == RemotePhase::Installing) {

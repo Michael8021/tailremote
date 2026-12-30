@@ -63,6 +63,7 @@ public:
     ~RemoteManager();
 
     void setOnStateChanged(StateCallback cb);
+    void disable(); // No checks, so nothing is ever offered.
     RemoteSnapshot snapshot() const;
 
     // Triggers a non-blocking check if not currently checking/installing.
@@ -70,7 +71,7 @@ public:
 
     // Triggers a non-blocking silent check if at least minIntervalMs has elapsed since the last check.
     void checkIfStale(const std::string& resolvedLang, const std::string& skippedVersion,
-                      uint64_t minIntervalMs = 5ULL * 60ULL * 1000ULL);
+                      uint64_t minIntervalMs = 60ULL * 60ULL * 1000ULL);
 
     // Synchronously checks for updates and updates host-owned state (unless an install is in flight).
     CheckResult checkNow(const std::string& resolvedLang, bool manual, const std::string& skippedVersion);
@@ -92,7 +93,7 @@ std::string currentVersion();
 // The same with this fork's build number: "2.5.1+56".
 std::string displayVersion();
 
-// Compares two semver strings; returns true if remote > current.
+// Compares two semver strings, and then the build number of this fork; returns true if remote > current.
 bool isNewerVersion(const std::string& remote, const std::string& current);
 
 // Returns true if this executable appears to be an installed build (vs portable zip).
@@ -125,7 +126,7 @@ bool isExecutablePayloadPath(const std::wstring& filePath);
 // Verifies WinVerifyTrust signature and publisher pinning for an update binary.
 bool verifyTrustedUpdateBinary(const std::wstring& filePath, const SignerIdentity& installedSelf);
 
-// Checks https://updates.tailremote.com/latest.json for an update.
+// Fork: the single exe asks the server it was downloaded from; other builds are never offered an update.
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::string& skippedVersion,
                             const std::wstring& manifestUrlOverride = L"");

@@ -256,6 +256,8 @@ func (s *server) servePortal(w http.ResponseWriter, r *http.Request) {
 		switch name {
 		case "state":
 			s.serveState(w, r)
+		case "latest.json": // Written by deploy.sh: the exe that /download has.
+			s.servePage(w, r, name)
 		case "", "get.css", "portal.js", "portal.css", "files.js", "viewer.js":
 			if name == "" {
 				name = "index.html"

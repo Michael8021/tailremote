@@ -101,6 +101,66 @@ try {
     function Test-Same([string]$A, [string]$B) {
         (Test-Path -LiteralPath $A) -and (Get-FileHash -LiteralPath $A).Hash -eq (Get-FileHash -LiteralPath $B).Hash
     }
+    function Stop-App([string]$Path) {
+        [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemote.NativePanel' $Path), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemoteHost' $Path), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        Wait-For 'the app to quit' { !(Get-Process TailRemote -ErrorAction Ignore) }
+    }
+    # A new download next to the older one takes its place and its name, and leaves other files alone.
+    $downloads = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'Downloads')).FullName
+    $plain = Join-Path $downloads 'TailRemote.exe'
+    Copy-Item -LiteralPath $older -Destination $plain
+    Copy-Item -LiteralPath $older -Destination "$downloads\TailRemote (1).exe"
+    Copy-Item -LiteralPath $older -Destination "$downloads\TailRemote mine.exe"
+    Set-Content -LiteralPath "$downloads\TailRemote (7).exe" 'something else'
+    Start-Process -FilePath $plain
+    [void](Wait-Window 'TailRemote.NativePanel' $plain)
+    Copy-Item -LiteralPath $target -Destination "$downloads\TailRemote (2).exe"
+    Start-Process -FilePath "$downloads\TailRemote (2).exe"
+    Wait-For 'the new download to take the place of the old one' { Test-Same $plain $target }
+    [void](Wait-Window 'TailRemote.NativePanel' $plain)
+    $left = (Get-ChildItem $downloads | Sort-Object Name).Name -join ', '
+    if ($left -ne 'TailRemote (7).exe, TailRemote mine.exe, TailRemote.exe') { throw "Unexpected files: $left" }
+    Stop-App $plain
+    # Updating from the window. This copy asks a server on this machine instead of the real one.
+    $url = "https://$env:TAILREMOTE_ASSIST_SERVER/assist/latest.json"
+    $local = 'http://127.0.0.1:18080/latest.json'
+    $bytes = [IO.File]::ReadAllBytes($older)
+    $at = [Text.Encoding]::GetEncoding(28591).GetString($bytes).IndexOf(
+        [Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::Unicode.GetBytes($url)), [StringComparison]::Ordinal)
+    if ($at -lt 0 -or $local.Length -gt $url.Length) { throw 'Cannot point the exe at another server' }
+    [Text.Encoding]::Unicode.GetBytes($local.PadRight($url.Length, [char]0)).CopyTo($bytes, $at)
+    [IO.File]::WriteAllBytes($plain, $bytes)
+    $site = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'site')).FullName
+    Copy-Item -LiteralPath $target -Destination "$site\download"
+    function Set-Latest([string]$Hash) {
+        @{ version = $env:FULL_VERSION; platforms = @{ 'windows-x64' = @{ urls = @('http://127.0.0.1:18080/download'); sha256 = $Hash } } } |
+            ConvertTo-Json -Depth 5 | Set-Content "$site\latest.json"
+    }
+    $server = Start-Process python -ArgumentList '-m', 'http.server', '18080', '--bind', '127.0.0.1', '--directory', "`"$site`"" -PassThru
+    function Update-App {
+        Press FooterVersion
+        Wait-For 'the question whether to update' { [Assist.Window]::FindWindowW('#32770', 'TailRemote') -ne [IntPtr]::Zero }
+        Start-Sleep -Milliseconds 500
+        [void][Assist.Window]::PostMessageW([Assist.Window]::FindWindowW('#32770', 'TailRemote'), 0x466, [IntPtr]1001, [IntPtr]::Zero) # TDM_CLICK_BUTTON
+    }
+    try {
+        Set-Latest ('0' * 64)
+        Start-Process -FilePath $plain
+        [void](Wait-Window 'TailRemote.NativePanel' $plain)
+        Update-App
+        Start-Sleep 5
+        if (Test-Same $plain $target) { throw 'It installed something that is not what the server announced' }
+        Stop-App $plain
+        Set-Latest (Get-FileHash -LiteralPath $target).Hash
+        Start-Process -FilePath $plain
+        [void](Wait-Window 'TailRemote.NativePanel' $plain)
+        Update-App
+        Wait-For 'the update' { Test-Same $plain $target }
+        [void](Wait-Window 'TailRemote.NativePanel' $plain)
+        Wait-For 'the update to clean up' { !(Get-ChildItem "$env:windir\Temp" -Filter 'TailRemoteUpdate*') }
+        Stop-App $plain
+    } finally { Stop-Process $server }
     Start-Process -FilePath $older
     [void](Wait-Window 'TailRemote.NativePanel' $older)
     if ((Get-Task) -or (Get-Unlock) -or (Test-Path $standing)) { throw 'It starts by itself without being asked' }
@@ -124,11 +184,7 @@ try {
     Wait-For 'remote unlock to go' { !(Get-Unlock) }
     if ($policy.Rules | Where-Object { $_.Name -like 'TailRemote (*' }) { throw 'The rules of the service are still there' }
     Start-Sleep 3 # The app takes over from the service.
-    $panel = Wait-Window 'TailRemote.NativePanel' $target
-    $h = Wait-Window 'TailRemoteHost' $target
-    [void][Assist.Window]::PostMessageW($panel, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-    [void][Assist.Window]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-    Wait-For 'the app to quit' { !(Get-Process TailRemote -ErrorAction Ignore) }
+    Stop-App $target
     Start-ScheduledTask TailRemote # As at login.
     $h = Wait-Window 'TailRemoteHost' $standing
     [void][Assist.Window]::PostMessageW($h, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -154,7 +210,7 @@ try {
         if (Test-Path -LiteralPath $left) { throw "Left behind: $left" }
     }
     if (!(Test-Path -LiteralPath $target)) { throw 'It deleted another exe' }
-    Write-Host 'Verified taking over from an older exe, starting by itself, quitting and uninstalling'
+    Write-Host 'Verified taking over from an older exe, a new download, an update, starting by itself, quitting and uninstalling'
 } finally {
     if (Find-AssistRule) { $policy.Rules.Remove($name) }
 }
