@@ -1,5 +1,6 @@
 /* Test host for latency.mjs: the real engine with video and sound. One offer on stdin; the answer,
- * a NUL and its start time in ms on stdout.  usage: host <ip> <h264 with access unit delimiters> */
+ * a NUL and its start time in ms on stdout.  usage: host <ip> <h264 with access unit delimiters> [fill]
+ * fill: every frame gets as large as an encoder at the target bitrate would make it. */
 #include "tailrtc.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 
 static volatile int gone, want_key;
 static double started;
+static volatile unsigned target;
 static tailrtc_t *rtc;
 
 /* The clock that Node's process.hrtime reads. */
@@ -30,6 +32,7 @@ static void wait_until(double *next, double step) {
     else *next = now_ms();
 }
 static void on_down(void *u) { (void)u; gone = 1; }
+static void on_target(void *u, uint32_t bps) { (void)u; target = bps; }
 static void on_key(void *u) { (void)u; want_key = 1; }
 static void *send_sound(void *u) {
     static const uint8_t silence[] = {0xFC, 0xFF, 0xFE};
@@ -39,12 +42,13 @@ static void *send_sound(void *u) {
 }
 int main(int argc, char **argv) {
     static char offer[65536], answer[32768];
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
     alarm(120); /* never outlives a broken test */
     offer[fread(offer, 1, sizeof(offer) - 1, stdin)] = 0;
     tailrtc_config_t cfg = {0};
     cfg.on_disconnected = on_down;
     cfg.on_request_keyframe = on_key;
+    cfg.on_target_bitrate = on_target;
     cfg.max_bitrate_bps = 25000000;
     rtc = tailrtc_create(&cfg);
     const char *ips[] = {argv[1]};
@@ -79,6 +83,18 @@ int main(int argc, char **argv) {
         frame.data = data + au[i];
         frame.len = au[i + 1] - au[i];
         frame.is_keyframe = i == 0;
+        static uint8_t filled[2000000];
+        if (!target) target = st.target_bitrate_bps;
+        size_t want = (size_t)(target / 8.0 / 60) * (i == 0 ? 4 : 1);
+        if (argc == 4 && want > frame.len + 6 && want <= sizeof(filled)) {
+            static const uint8_t filler[] = {0, 0, 0, 1, 12}; /* a unit that decoders skip */
+            memcpy(filled, frame.data, frame.len);
+            memcpy(filled + frame.len, filler, 5);
+            memset(filled + frame.len + 5, 0xFF, want - frame.len - 6);
+            filled[want - 1] = 0x80;
+            frame.data = filled;
+            frame.len = want;
+        }
         frame.rtp_timestamp_90khz = (uint32_t)((now_ms() - started) * 90);
         tailrtc_send_video_frame_ex(rtc, &frame);
         i = (i + 1) % count;

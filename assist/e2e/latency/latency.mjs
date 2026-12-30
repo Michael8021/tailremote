@@ -12,14 +12,16 @@ const [, , bin, video, only = '', seconds = '10'] = process.argv;
 const D = Number(seconds) * 1000;
 const lan = Object.values(networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal && /^(10|172|192)\./.test(a.address)).address;
 // delay and jitter one way in ms; hold: stalls per second that keep every packet for lo to hi ms, as
-// Wi-Fi does; rate in Mbps with a queue in bytes. limit: the median in ms, generous for slow machines.
+// Wi-Fi does; rate in Mbps with a queue in bytes. fill: the picture uses all of the
+// bitrate it may. limit, p90: in ms, generous for slow machines.
 const networks = {
   lan: { delay: 0.5, limit: 25 },
   wifi: { delay: 5, jitter: 3, hold: 2, lo: 60, hi: 100, limit: 35 },
   badwifi: { delay: 5, jitter: 3, hold: 1.5, lo: 100, hi: 300, limit: 45 },
   wan: { delay: 30, jitter: 10, limit: 65 },
-  lossy: { delay: 40, jitter: 5, loss: 0.01, limit: 85 },
+  lossy: { delay: 40, jitter: 5, loss: 0.01, limit: 85, p90: 95 },
   slow: { delay: 12, rate: 8, queue: 100000, limit: 45 },
+  full: { delay: 12, rate: 10, queue: 200000, fill: true, limit: 80 },
 };
 
 const server = createServer((q, r) => {
@@ -86,10 +88,11 @@ async function measure(net) {
     await gathered;
     return pc.localDescription.sdp;
   });
-  const host = spawn(bin, [lan, video], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const host = spawn(bin, [lan, video, ...(net.fill ? ['fill'] : [])], { stdio: ['pipe', 'pipe', 'inherit'] });
   let out = '';
   host.stdout.on('data', (d) => { out += d; });
-  host.stdin.end(offer);
+  // Without the page's own addresses the host can only answer through the proxy.
+  host.stdin.end(offer.replace(/a=candidate:.*\r\n/g, ''));
   while (!/\0[\d.]+\n/.test(out)) {
     if (host.exitCode !== null) throw new Error(`host exited with ${host.exitCode}`);
     await new Promise((r) => setTimeout(r, 20));
@@ -141,7 +144,7 @@ const waiting = [...names];
 await Promise.all([1, 2, 3].map(async () => { for (let n; (n = waiting.shift());) results[n] = await measure(networks[n]); }));
 for (const n of names) {
   const r = results[n];
-  const ok = r.fps >= 15 && r.p50 <= networks[n].limit;
+  const ok = r.fps >= 15 && r.p50 <= networks[n].limit && r.p90 <= (networks[n].p90 ?? Infinity);
   failed ||= !ok;
   console.log(`${ok ? 'ok  ' : 'SLOW'} ${n.padEnd(8)} median ${r.p50} ms (limit ${networks[n].limit}), p90 ${r.p90}, p99 ${r.p99}, ${r.fps} fps`);
 }
