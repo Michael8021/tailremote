@@ -223,6 +223,7 @@
 - 模拟网络要去掉 offer 里网页自己的地址，否则开头的包会绕过模拟网络，引擎把基准延迟记低，之后一直以为在排队。
 - Windows 不分大小写：测试用的 `Web` 不能解到仓库目录里，会和 `web` 合成一个。
 - Playwright 的 `request` 事件不包含下载，判断文件走哪条路看 `download.url()` 是不是 `blob:`。
+- CI 偶发失败，重跑能过（2026-12-30 各一次）：`deploy` 安装时 nginx 启动失败，原因没查明，现在失败会打印 nginx 日志；`macos` 的 `testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 只等 1 秒文件关闭，像是机器慢，这是上游的测试，没改。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
 

@@ -203,7 +203,7 @@ EOF
           --webroot -w "/var/www/$NAME" -d "$DOMAIN" --deploy-hook "systemctl reload nginx"
       fi'
   fi
-  fill nginx.conf | remote_with 'cat > "/etc/nginx/conf.d/$NAME.conf"; nginx -t 2>&1 | grep -v "syntax is ok\|test is successful" || true; nginx -t 2>/dev/null; systemctl reload-or-restart nginx'
+  fill nginx.conf | remote_with 'cat > "/etc/nginx/conf.d/$NAME.conf"; nginx -t 2>&1 | grep -v "syntax is ok\|test is successful" || true; nginx -t 2>/dev/null; systemctl reload-or-restart nginx || { journalctl -u nginx -n 20 --no-pager >&2; exit 1; }'
 
   swap
   remote 'restart_relay' # Its settings may be new even if the relay is not.
