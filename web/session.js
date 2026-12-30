@@ -202,7 +202,9 @@ export function initSession({
     tabChannel.onmessage = ({ data }) => {
       if (!data || data.type !== 'claim' || data.tabId === tabId) return;
       const display = getDisplay();
-      if (!display || data.displayId !== display.id) return;
+      // Windows may number its displays differently after a restart.
+      const gaveUp = !current && !autoReconnectTimer && !pendingReconnect;
+      if (!display || (data.displayId !== display.id && !gaveUp)) return;
       const lost = !current || ['disconnected', 'failed', 'closed'].includes(current.pc?.connectionState);
       suppressAutoReconnect = true;
       stopSession();
