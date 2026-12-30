@@ -120,7 +120,6 @@ elif [[ "$identity" == "Developer ID Application:"* ]]; then
 else
     sign_flags+=(--timestamp=none)
 fi
-[[ -z "${SIGN_KEYCHAIN:-}" ]] || sign_flags+=(--keychain "$SIGN_KEYCHAIN")
 codesign "${sign_flags[@]}" "$app"
 codesign --verify --deep --strict "$app"
 # Finder tracks the bundle's modification time when refreshing its icon.

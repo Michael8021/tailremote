@@ -74,11 +74,12 @@
 - 域名不进源码（仓库公开）。编译时由 `TAILREMOTE_ASSIST_SERVER` 注入，Actions 里是 Secret `ASSIST_SERVER`；为空则不显示协助标签。
 - 公开仓库的 Actions 产物任何登录用户都能下载，所以安装包和单 exe 用 Secret `ASSIST_PACKAGE_KEY` 加密后才上传，解密命令写在 `assist.yml` 里。密钥只保存在本机，不进仓库。
 - 提交用 GitHub noreply 邮箱。新克隆后先 `git config user.email <noreply 地址>`，推送前用 `git log --format=%ae main..` 核对。推错后强推覆盖不算删除：旧提交仍能按编号打开，只有 GitHub 客服能清掉。
+- GitHub 会因用量暂停 fork 的 Actions（2026-12-29 遇到）：推送后没有任务，手动触发报 422 “Actions has been disabled”，而设置接口仍显示已启用。要由仓库主人在网页的 Actions 标签里重新启用，再手动触发一次。所以攒一组改动再推，不要每改一处就推。
 - 只推 `assist` 和 `main`，不要用 `git push --mirror`：编辑器会在本地 `refs/` 下存检查点，里面有域名写进源码时的旧内容。
 - 官方更新源会把 fork 覆盖成没有协助功能的版本，`checkForUpdates` 已停用官方源，合并时保留。Mac 的在 `Updater.swift`。
 - Mac 版：先 `tailrtc/scripts/build_mbedtls_min.sh`，再 `macos/build.sh --release`。
   - 给 `tailrtc/src` 加 C 文件时，要在 `macos/Sources/CTailRTC` 加对应的 `rtc_*.c`，否则只有 Mac 链接失败。Actions 的 `macos` 任务会查出来。
-  - 临时签名每次换版本都要重新授权屏幕录制和辅助功能，所以用固定的自签名证书：`SIGN_IDENTITY=<证书指纹> SIGN_KEYCHAIN=<钥匙串>`。它放在单独的钥匙串里，不需要登录密码，也不用设为受信任。证书丢了就要重新授权一次。
+  - 临时签名每次换版本都要重新授权屏幕录制和辅助功能。所以构建后再跑 `assist/deploy/macsign.sh <app> <证书目录>`，用固定的自签名证书签。证书在仓库外单独的钥匙串里，不用设为受信任；`codesign --keychain` 找不到它，必须临时放进钥匙串搜索列表。证书丢了就要重新授权一次。
 - 单 exe 由 `windows/portable.ps1` 把发布 ZIP 里压缩过的网页和许可证写进 exe 资源，`Server::embedded` 读取。浏览器可能把它存成 `TailRemote (1).exe`，所以重新启动自己要用 `executablePath()`，不能写死文件名。
 - 未签名的自解压安装包会被 Defender 按 `Wacatac.H!ml`（机器学习误报）隔离，官方版有签名。给别人用先发单 exe 免安装版，或签名、向微软申诉。
 
@@ -229,7 +230,7 @@ node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 
 **做完未上线**
 
-- 低延迟改动（见“画面延迟”）。Mac 的 Swift 测试和 Windows 编译要等 Actions。
+- 低延迟改动（见“画面延迟”）：已装到用户的 Mac 上。Windows 版和 VPS 还没更新，Windows 编译、Mac 的 Swift 测试要等 Actions 重新启用。
 
 **待做**
 
