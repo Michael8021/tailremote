@@ -11,6 +11,7 @@
 #define TAILRTC_BWE_FB_MASK  (TAILRTC_BWE_FB_WIN - 1u)
 #define TAILRTC_BWE_TREND_WINDOW 20u
 #define TAILRTC_BWE_ACK_WINDOW 64u
+#define TAILRTC_BWE_LINK_SAMPLES 8u
 
 typedef enum {
     TAILRTC_BW_NORMAL = 0,
@@ -119,6 +120,13 @@ typedef struct tailrtc_bwe_s {
     double fast_acked_bps;
     double burst_delivery_bps;
 
+    /* Link speed from the spacing of packets sent back to back */
+    double link_samples[TAILRTC_BWE_LINK_SAMPLES];
+    unsigned link_sample_count;
+    double link_bps;
+    uint32_t link_run_bytes; /* 0 = no run */
+    int64_t link_run_us;
+
     /* Relative one-way queuing delay tracker (2-bucket windowed min-OWD) */
     int has_owd;
     int64_t last_owd_us;
@@ -169,6 +177,7 @@ typedef struct tailrtc_bwe_s {
 } tailrtc_bwe_t;
 
 void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
+void tailrtc_bwe_forget_link(tailrtc_bwe_t *bwe);
 void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
 void tailrtc_bwe_on_rtt(tailrtc_bwe_t *bwe, double rtt_ms, int64_t now_us);
 int tailrtc_bwe_on_initial_rtt(tailrtc_bwe_t *bwe, double rtt_ms, uint32_t *out_new_target_bps);

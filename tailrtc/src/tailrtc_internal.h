@@ -624,7 +624,9 @@ struct tailrtc_s {
     uint32_t tx_mid_frame_ts;
     uint64_t socket_stall_since_ms;
     uint64_t last_impairment_us;
-    int playout_elevated;
+    uint64_t last_congestion_us;
+    int64_t standing_queue_since_us;
+    double pacer_drain_bps;
     uint64_t last_audio_send_us;
     tailrtc_bwe_t bwe;
     tailrtc_rtp_hist_entry_t rtp_history[TAILRTC_HISTORY_SLOTS];

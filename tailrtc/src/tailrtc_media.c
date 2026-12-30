@@ -95,54 +95,60 @@ static int is_path_impaired(const tailrtc_t *rtc, uint64_t now_us)
     return is_path_impaired_within(rtc, now_us, 3000000ULL);
 }
 
+/* A full link delays every packet for as long as it is full. A Wi-Fi radio that
+ * holds packets and then releases them delays only some, although the rate
+ * controller may call both overuse. So look at the least delayed packet of each
+ * feedback: the link is full when even that one stays late, or on loss. */
+static int is_path_congested(tailrtc_t *rtc, uint64_t now_us)
+{
+    int late = rtc->bwe.last_min_q_ms >= 20.0 &&
+               rtc->bwe.sent_bps >= 600000.0; /* a trickle cannot fill a link */
+    if (!late) {
+        rtc->standing_queue_since_us = 0;
+    } else if (rtc->standing_queue_since_us == 0) {
+        rtc->standing_queue_since_us = rtc->bwe.last_owd_us;
+    }
+    if (rtc->bwe.last_loss_rate >= 0.02 ||
+        (late && rtc->bwe.last_owd_us - rtc->standing_queue_since_us >= 200000LL)) {
+        rtc->last_congestion_us = now_us;
+        tailrtc_bwe_forget_link(&rtc->bwe);
+    }
+    return rtc->last_congestion_us > 0 && now_us - rtc->last_congestion_us <= 500000ULL;
+}
+
+/* Rate that puts the queued video on the wire within 20 ms, kept until the
+ * queue is empty and bounded by what the link has been seen to deliver. */
+static void update_drain_rate(tailrtc_t *rtc, uint32_t queued_packets, uint64_t now_us)
+{
+    if (queued_packets == 0u || is_path_congested(rtc, now_us)) {
+        rtc->pacer_drain_bps = 0.0;
+        return;
+    }
+    double bps = (double)queued_packets * 1200.0 * 8.0 / 0.020;
+    double cap = rtc->bwe.link_bps * 0.85; /* 0 until measured: keep the old rate */
+    bps = clamp_f64(bps, 0.0, cap < 60000000.0 ? cap : 60000000.0);
+    if (bps > rtc->pacer_drain_bps) rtc->pacer_drain_bps = bps;
+}
+
 static int is_clean_lan_path(const tailrtc_t *rtc, uint64_t now_us)
 {
     double base_rtt = (rtc->bwe.min_rtt_ms > 0.0) ? rtc->bwe.min_rtt_ms : rtc->io_rtt_ms;
     return (base_rtt < 15.0 && !is_path_impaired(rtc, now_us));
 }
 
+/* The bounds in every video packet stay 0/0: show a frame when it arrives.
+ * With any other maximum Chrome queues frames up to it, and after one network
+ * stall that queue stays full, so the picture lags for the rest of the motion. */
 void tailrtc_update_playout_delay(tailrtc_t *rtc, double rtt_ms)
 {
+    (void)rtt_ms;
     if (!rtc) return;
-    uint64_t now_us = tailrtc_now_us();
-    double eff_rtt = (rtt_ms > 0.0) ? rtt_ms : rtc->io_rtt_ms;
-    if (atomic_load_explicit(&rtc->audio_enabled, memory_order_acquire) &&
-        rtc->last_audio_send_us > 0 && now_us - rtc->last_audio_send_us <= 2000000ULL) {
-        if (rtc->bwe.qdelay_ms >= 20.0 || is_path_impaired_within(rtc, now_us, 10000000ULL)) {
-            rtc->playout_elevated = 1;
-            tailrtc_rtp_sender_set_playout_delay_bounds(&rtc->rtp_sender, 0u, 35u);
-            return;
-        }
-        double rtt_for_audio = (eff_rtt > 0.0) ? eff_rtt : 20.0;
-        double jitter_ms = (rtc->bwe.qdelay_ms > 0.0) ? rtc->bwe.qdelay_ms : 0.0;
-        double target_ms = clamp_f64(75.0 + 2.0 * rtt_for_audio + jitter_ms, 80.0, 350.0);
-        unsigned max_10ms = (unsigned)((target_ms + 9.999) / 10.0);
-        tailrtc_rtp_sender_set_playout_delay_bounds(
-            &rtc->rtp_sender, 0u, max_10ms > 35u ? 35u : max_10ms);
-        return;
-    }
-    if (rtc->last_audio_send_us > 0) {
+    if (rtc->last_audio_send_us > 0 &&
+        (!atomic_load_explicit(&rtc->audio_enabled, memory_order_acquire) ||
+         tailrtc_now_us() - rtc->last_audio_send_us > 2000000ULL)) {
         rtc->last_audio_send_us = 0;
-        rtc->playout_elevated = 0;
-        tailrtc_rtp_sender_set_playout_delay_bounds(&rtc->rtp_sender, 0u, 0u);
     }
-    if (!(eff_rtt > 0.0)) return;
-    if (!is_path_impaired(rtc, now_us)) {
-        if (rtc->playout_elevated) {
-            rtc->playout_elevated = 0;
-            unsigned base_10ms = (eff_rtt < 3.0) ? 0u : (eff_rtt < 20.0) ? 2u : 10u;
-            tailrtc_rtp_sender_set_playout_delay_bounds(&rtc->rtp_sender, 0u, base_10ms);
-            return;
-        }
-        tailrtc_rtp_sender_update_playout_delay(&rtc->rtp_sender, eff_rtt);
-        return;
-    }
-    rtc->playout_elevated = 1;
-    double jitter_ms = (rtc->bwe.qdelay_ms > 0.0) ? rtc->bwe.qdelay_ms : 0.0;
-    double target_ms = clamp_f64(3.0 * eff_rtt + jitter_ms + 60.0, 100.0, 350.0);
-    unsigned max_10ms = (unsigned)((target_ms + 9.999) / 10.0);
-    tailrtc_rtp_sender_set_playout_delay_bounds(
-        &rtc->rtp_sender, 0u, max_10ms > 35u ? 35u : max_10ms);
+    tailrtc_rtp_sender_set_playout_delay_bounds(&rtc->rtp_sender, 0u, 0u);
 }
 
 enum { AUDIO_VIDEO_BURST_LIMIT = 16384 };
@@ -165,6 +171,7 @@ static void compute_pacer_params(const tailrtc_t *rtc,
         pacing_bps = delivery > 0.0 ? clamp_f64(delivery * 0.85, target_bps * 1.1, 240000000.0)
                                     : 240000000.0;
     }
+    if (!clean_lan && pacing_bps < rtc->pacer_drain_bps) pacing_bps = rtc->pacer_drain_bps;
     if (pacing_bps < pacing_floor) pacing_bps = pacing_floor;
     double max_burst_bytes;
     double max_debt_bytes;
@@ -549,8 +556,9 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
     double pacing_bps = 2500000.0;
     double max_burst_bytes = 65536.0;
     double max_debt_bytes = 16384.0;
-    refill_pacer_tokens(rtc, &pacing_bps, &max_burst_bytes, &max_debt_bytes);
     uint64_t now_us = tailrtc_now_us();
+    update_drain_rate(rtc, tailrtc_slab_used(&rtc->tx_slab), now_us);
+    refill_pacer_tokens(rtc, &pacing_bps, &max_burst_bytes, &max_debt_bytes);
     int in_overuse = (rtc->bwe.bw_state == TAILRTC_BW_OVERUSE || rtc->bwe.rate_state == 2);
     if (is_path_actively_impaired(rtc)) {
         rtc->last_impairment_us = now_us;

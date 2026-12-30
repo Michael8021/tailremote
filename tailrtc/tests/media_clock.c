@@ -135,8 +135,80 @@ static void test_clean_lan_post_idr_pacer_debt_bound(void)
     tailrtc_destroy(rtc);
 }
 
+/* A large frame leaves at link speed although the path was just called impaired,
+ * and falls back to the slow rate when every packet stays late. */
+static void test_large_frame_after_wifi_stall(void)
+{
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc != NULL);
+    tailrtc_srtp_keys_t keys;
+    memset(&keys, 0x33, sizeof(keys));
+    keys.profile = TAILRTC_SRTP_AES128_CM_HMAC_SHA1_80;
+    keys.local_key_len = 30u;
+    keys.remote_key_len = 30u;
+    tailrtc_srtp_t *srtp = tailrtc_srtp_create(&keys);
+    CHECK(srtp != NULL);
+    struct sockaddr_in dst4;
+    memset(&dst4, 0, sizeof(dst4));
+    dst4.sin_family = AF_INET;
+    dst4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst4.sin_port = htons(tailrtc_local_port(rtc));
+    struct sockaddr_storage raw;
+    memset(&raw, 0, sizeof(raw));
+    memcpy(&raw, &dst4, sizeof(dst4));
+    CHECK(tailrtc_normalize_peer_addr(rtc, &raw, &rtc->remote_addr, &rtc->remote_addr_len) == 0);
+    rtc->has_remote_addr = 1;
+    rtc->io_rtt_ms = 11.0;
+    rtc->bwe.min_rtt_ms = 11.0;
+    rtc->bwe.target_bps = 4000000u;
+    atomic_store(&rtc->srtp, srtp);
+    atomic_store(&rtc->connected, 1);
+    atomic_store(&rtc->video_enabled, 1);
+    tailrtc_rtp_sender_init(&rtc->rtp_sender, 0x11223344u, 96u, 1180u);
+
+    const size_t len = 150000u;
+    uint8_t *data = (uint8_t *)calloc(1, len);
+    CHECK(data != NULL);
+    data[3] = 1u;
+    data[4] = 0x41u;
+    uint8_t sink[2048];
+    double rate[3];
+    for (int i = 0; i < 3; i++) {
+        rtc->last_impairment_us = tailrtc_now_us(); /* a stall just ended */
+        rtc->bwe.link_bps = i == 0 ? 0.0 : 40000000.0;
+        rtc->bwe.sent_bps = 4000000.0;
+        rtc->bwe.last_min_q_ms = i == 2 ? 60.0 : 0.0;
+        rtc->bwe.last_owd_us = 1000000LL;
+        rtc->standing_queue_since_us = i == 2 ? 700000LL : 0LL;
+        tailrtc_video_frame_t vf;
+        memset(&vf, 0, sizeof(vf));
+        vf.codec = TAILRTC_CODEC_H264;
+        vf.data = data;
+        vf.len = len;
+        vf.rtp_timestamp_90khz = 90000u + (unsigned)i * 1500u;
+        CHECK(tailrtc_send_video_frame_ex(rtc, &vf) > 100);
+        uint64_t before = rtc->bytes_sent, steps = 0;
+        do {
+            rtc->pacer_last_us -= 1000ULL; /* one more millisecond has passed */
+            steps++;
+            while (tailrtc_recvfrom(rtc->sock, sink, sizeof(sink), 0, NULL, NULL) > 0) {}
+        } while (tailrtc_drain_tx_slab(rtc) == 3 && steps < 1000u);
+        CHECK(tailrtc_slab_used(&rtc->tx_slab) == 0u);
+        rate[i] = (double)(rtc->bytes_sent - before) * 8.0 / (double)steps / 1000.0;
+    }
+    CHECK(rate[0] < 12.0);  /* link speed unknown: as slow as before */
+    CHECK(rate[1] > 25.0);  /* known: the stall no longer slows it down */
+    CHECK(rate[2] < 12.0);  /* full link: slow again */
+    CHECK(rtc->bwe.link_bps == 0.0);
+    free(data);
+    tailrtc_destroy(rtc);
+}
+
 void test_media_clock_contract(void)
 {
+    test_large_frame_after_wifi_stall();
     test_clean_lan_post_idr_pacer_debt_bound();
 
     tailrtc_t *rtc = calloc(1, sizeof(*rtc));
@@ -148,35 +220,22 @@ void test_media_clock_contract(void)
     tailrtc_update_playout_delay(rtc, 1.0);
     check_playout(rtc, 0u);
 
+    /* Always 0: with sound, far away, and right after a stall. */
     rtc->last_audio_send_us = tailrtc_now_us();
-    tailrtc_update_playout_delay(rtc, 1.0);
-    check_playout(rtc, 8u);
-    tailrtc_update_playout_delay(rtc, 16.0);
-    check_playout(rtc, 11u);
-    tailrtc_update_playout_delay(rtc, 60.0);
-    check_playout(rtc, 20u);
-    tailrtc_update_playout_delay(rtc, 140.0);
-    check_playout(rtc, 35u);
-    rtc->bwe.qdelay_ms = 25.0;
-    tailrtc_update_playout_delay(rtc, 2.0);
-    check_playout(rtc, 35u);
-    rtc->bwe.qdelay_ms = 0.0;
-
-    atomic_store(&rtc->audio_enabled, 0);
-    tailrtc_drain_audio_ring(rtc);
-    check_playout(rtc, 0u);
-    tailrtc_update_playout_delay(rtc, 16.0);
-    check_playout(rtc, 0u);
-
-    atomic_store(&rtc->audio_enabled, 1);
-    rtc->last_audio_send_us = tailrtc_now_us();
-    tailrtc_update_playout_delay(rtc, 16.0);
-    check_playout(rtc, 11u);
+    const double rtts[] = {1.0, 16.0, 60.0, 140.0};
+    for (size_t i = 0; i < 4u; i++) {
+        rtc->bwe.qdelay_ms = i == 2u ? 60.0 : 0.0;
+        tailrtc_update_playout_delay(rtc, rtts[i]);
+        check_playout(rtc, 0u);
+    }
+    CHECK(rtc->last_audio_send_us > 0);
     rtc->last_audio_send_us = tailrtc_now_us() - 2000001ULL;
     tailrtc_drain_audio_ring(rtc);
-    check_playout(rtc, 0u);
-    tailrtc_update_playout_delay(rtc, 16.0);
-    check_playout(rtc, 0u);
+    CHECK(rtc->last_audio_send_us == 0);
+    rtc->last_audio_send_us = tailrtc_now_us();
+    atomic_store(&rtc->audio_enabled, 0);
+    tailrtc_drain_audio_ring(rtc);
+    CHECK(rtc->last_audio_send_us == 0);
 
 #if defined(__APPLE__)
     uint64_t host_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

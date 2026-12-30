@@ -428,6 +428,33 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
     }
 }
 
+/* The samples outlive idle periods, so the first large frame after a pause is
+ * already sent at link speed. Congestion clears them (tailrtc_bwe_forget_link). */
+static void link_run_finish(tailrtc_bwe_t *bwe)
+{
+    if (bwe->link_run_bytes >= 3000u) {
+        bwe->link_samples[bwe->link_sample_count++ % TAILRTC_BWE_LINK_SAMPLES] =
+            bwe->link_run_bytes * 8000000.0 / (double)(bwe->link_run_us + 250);
+        unsigned n = bwe->link_sample_count < TAILRTC_BWE_LINK_SAMPLES
+            ? bwe->link_sample_count : TAILRTC_BWE_LINK_SAMPLES;
+        double sorted[TAILRTC_BWE_LINK_SAMPLES];
+        for (unsigned i = 0; i < n; i++) {
+            unsigned j = i;
+            for (; j > 0 && sorted[j - 1] > bwe->link_samples[i]; j--) sorted[j] = sorted[j - 1];
+            sorted[j] = bwe->link_samples[i];
+        }
+        bwe->link_bps = sorted[n / 2u];
+    }
+    bwe->link_run_bytes = 0;
+}
+
+void tailrtc_bwe_forget_link(tailrtc_bwe_t *bwe)
+{
+    bwe->link_sample_count = 0;
+    bwe->link_bps = 0.0;
+    bwe->link_run_bytes = 0;
+}
+
 int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
                                  const uint8_t *pkt,
                                  size_t len,
@@ -617,6 +644,20 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
                     if ((uint16_t)(seq - bwe->last_pkt_seq) == 1u && send_gap < 250 && recv_gap >= 0) {
                         burst_bytes += sent->size_bytes;
                         burst_us += recv_gap;
+                        if (bwe->link_run_bytes > 0u) {
+                            bwe->link_run_bytes += sent->size_bytes;
+                            bwe->link_run_us += recv_gap;
+                        }
+                    } else {
+                        link_run_finish(bwe);
+                    }
+                    /* A run counts only if its first packet was not held up:
+                     * packets released after a stall arrive bunched together. */
+                    int64_t base_us = bwe->owd_win_cur_us < bwe->owd_win_prev_us
+                        ? bwe->owd_win_cur_us : bwe->owd_win_prev_us;
+                    if (bwe->link_run_bytes == 0u && bwe->has_owd && owd_us - base_us < 10000LL) {
+                        bwe->link_run_bytes = 1u;
+                        bwe->link_run_us = 0;
                     }
                     int consec = ((uint16_t)(seq - bwe->last_pkt_seq) <= 2u);
                     if ((send_gap < 100000LL && recv_gap >= 95000LL &&
