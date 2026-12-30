@@ -309,6 +309,7 @@ extension TailRTCSession {
         vtHeight = height
         vtColor = color
         vtPrefersSpeed = true
+        statsLock.withLock { $0.recentEncodeNs = 0 }
         lastEncodeTimestampNs = 0
         lastVTPtsNs = 0
         appliedExpectedFps = initExpectedFps
@@ -366,6 +367,16 @@ extension TailRTCSession {
         return lastEncoderPtsNs &+ clampedDeltaNs
     }
 
+    /// The slower preset needs about a quarter less data for a better picture, and
+    /// half as much time again to encode. On a slow link the smaller frame arrives
+    /// sooner. On a fast one, or when encoding barely keeps up, speed wins.
+    static func motionPrefersSpeed(now prefersSpeed: Bool, targetBps: Int, encodeNs: UInt64, fps: Int) -> Bool {
+        let frameNs = UInt64(1_000_000_000 / max(1, fps))
+        return prefersSpeed
+            ? targetBps > 20_000_000 || encodeNs == 0 || encodeNs > frameNs / 2
+            : targetBps > 24_000_000 || encodeNs > frameNs * 9 / 10
+    }
+
     func pushVideoFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) {
         let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
@@ -386,7 +397,14 @@ extension TailRTCSession {
                     let delta = timestampNs - hevcLastMotionNs
                     hevcMotionFrames = delta > 0 && delta <= motionGapNs ? min(3, hevcMotionFrames + 1) : 1
                     hevcLastMotionNs = timestampNs
-                    if hevcMotionFrames >= 3 { preferSpeed = true }
+                    if hevcMotionFrames >= 3 {
+                        preferSpeed = Self.motionPrefersSpeed(
+                            now: vtPrefersSpeed,
+                            targetBps: stateLock.withLock { $0.targetBitrateBps },
+                            encodeNs: statsLock.withLock { $0.recentEncodeNs },
+                            fps: targetFps
+                        )
+                    }
                 }
             }
             let (enc, old, isLL) = ensureEncoderLocked(width: width, height: height, color: frameColor)
@@ -671,6 +689,9 @@ extension TailRTCSession {
                 }
                 stats.lastFrameUptimeNs = nowNs
                 stats.totalEncodeNs &+= encodeDurationNs
+                // The caller reports 60 ms and more as 0.
+                let spentNs = encodeDurationNs > 0 ? encodeDurationNs : 60_000_000
+                stats.recentEncodeNs = stats.recentEncodeNs == 0 ? spentNs : (stats.recentEncodeNs * 15 + spentNs) / 16
                 stats.framesEncoded += 1
             }
         }

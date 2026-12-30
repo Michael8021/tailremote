@@ -103,6 +103,7 @@ final class TailRTCSession: @unchecked Sendable {
         var height: Int = 0
         var framesEncoded: Int = 0
         var totalEncodeNs: UInt64 = 0
+        var recentEncodeNs: UInt64 = 0
         var firstFrameUptimeNs: UInt64 = 0
         var lastFrameUptimeNs: UInt64 = 0
         var encoderDisplayName: String = "VideoToolbox Low Latency"
