@@ -365,6 +365,42 @@ void finishClosingPanelForQuit() {
     }
 }
 
+uint64_t fileVersion(const std::wstring& path) {
+    DWORD ignored = 0;
+    std::vector<BYTE> data(GetFileVersionInfoSizeW(path.c_str(), &ignored));
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT size = 0;
+    if (data.empty() || !GetFileVersionInfoW(path.c_str(), 0, static_cast<DWORD>(data.size()), data.data()) ||
+        !VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &size) || !info) return 0;
+    return (static_cast<uint64_t>(info->dwFileVersionMS) << 32) | info->dwFileVersionLS;
+}
+
+// An older single exe that still runs would open its own window and leave this one unused.
+// It is asked to quit, never killed; an installed copy is left alone.
+void replaceOlderSingleExe() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(FindWindowW(L"TailRemoteHost", nullptr), &pid);
+    HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!process) return;
+    std::wstring path(32768, L'\0');
+    DWORD length = static_cast<DWORD>(path.size());
+    const bool named = QueryFullProcessImageNameW(process, 0, path.data(), &length) != FALSE;
+    CloseHandle(process);
+    if (!named) return;
+    path.resize(length);
+    HMODULE image = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!image) return;
+    const bool single = FindResourceW(image, L"WEB_INDEX_HTML", RT_RCDATA) != nullptr;
+    FreeLibrary(image);
+    const uint64_t running = fileVersion(path);
+    if (!single || !running || running >= fileVersion(tv::executablePath())) return;
+    std::vector<DWORD> closed;
+    closeOpenPanelsForPort(trayApiPort(), closed);
+    closeExistingTrayAndWait(10000);
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    while (isPanelMutexPresent(trayApiPort()) && GetTickCount64() < deadline) Sleep(25);
+}
+
 LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (taskbarCreatedMsg && msg == taskbarCreatedMsg) {
         Shell_NotifyIconW(NIM_ADD, &icon);
@@ -516,6 +552,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     const bool serviceMode = managedService || isServiceHostRunning();
     HANDLE hostSingle = nullptr;
     if (!serviceMode) {
+        if (arg != L"--tray" && tv::isSingleExe()) replaceOlderSingleExe();
         hostSingle = CreateMutexW(nullptr, FALSE, L"Local\\TailRemote.Host");
         const DWORD err = GetLastError();
         const bool hostExists = (hostSingle && err == ERROR_ALREADY_EXISTS) ||

@@ -243,6 +243,7 @@
   - 没有管理员权限时的退路在 `InputBlock.cpp`：按下鼠标或键盘时检查，被挡就自己开一个看不见的窗口，最小化再还原，它就能到最前面，再把前台交给桌面，同时让网页提示。直接 `SetForegroundWindow`、`ToggleDesktop`、新开资源管理器窗口都没用（真机试过）。由 `test_input_block` 守着。
   - UAC 确认框和锁屏在安全桌面上，有管理员权限也操作不了，只能提示对方自己点。
 - 管理员账户下，UDP 放行规则 `TailRemote Assist (UDP)` 在首次点“获取连接码”时静默添加，退出时删掉。普通账户仍用独立的 `--sync-assist-firewall` 请求 UAC；取消也能用，只是更可能走中转。规则放行所有网络、任何来源，和原版安装版一样：以前只放行专用网络的本地子网，但端口猜中后包来自没见过的端口，会被 Windows 防火墙丢掉。引擎只理会带本次会话 ICE 密码签名的包。不可调用原版 --sync-firewall 代替，它还会放行直连 TCP。验证用新目录，避免旧规则掩盖问题；CI 由 `assist/e2e/firewall.ps1` 在干净 Windows 上验证。
+  - 旧的单 exe 还开着时打开新的，新的会让旧的正常退出再接替（`replaceOlderSingleExe`，正在进行的协助会断）；不强杀，不动安装版。以前是新的自己退出，弹出来的仍是旧版。
 - 要把一台电脑恢复成没用过的样子：右键托盘图标，点“清除数据并退出”，再删 exe。它清掉防火墙规则、注册表 `HKCU\Software\TailRemote` 和 Run 项、`%ProgramData%\TailRemote`、`%LOCALAPPDATA%\TailRemote`。装有安装版时不显示，因为两者共用设置；那时走 Windows 的卸载。
 - 单 exe 没有卸载程序，退出后直接删掉即可，只剩设置。被强行结束或普通账户时，防火墙规则会留下，它只对那个路径的 exe 生效，风险很小。路由器端口不会残留。
 - 卸载安装版后，安装目录里可能还剩 `TailRemote.exe`。卸载程序就是它自己，运行中删不掉，所以 `performUninstall` 先让后台 PowerShell 等它退出后删，再登记 `MOVEFILE_DELAY_UNTIL_REBOOT` 作保底。真机静默卸载后等 30 秒文件仍在，说明后台那步没成功，原因未查明；重启后文件确实会被删掉，只剩一个空文件夹。这是原版代码，fork 没改过。

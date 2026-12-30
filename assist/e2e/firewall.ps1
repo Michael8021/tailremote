@@ -38,19 +38,42 @@ try {
         }
         Write-Host "Verified UDP rule on attempt $attempt in $($timer.ElapsedMilliseconds) ms"
     }
-    # Quitting the app takes the rule along.
+    # A newer exe takes over from an older one, and quitting takes the firewall rule along.
     Add-Type -Namespace Assist -Name Window -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 '@
-    $p = Start-Process -FilePath $target -ArgumentList '--tray' -PassThru
-    $deadline = (Get-Date).AddSeconds(20)
-    while (($h = [Assist.Window]::FindWindowW('TailRemoteHost', [NullString]::Value)) -eq [IntPtr]::Zero) {
-        if ((Get-Date) -gt $deadline) { throw 'The app did not start' }
-        Start-Sleep -Milliseconds 200
+    function Wait-Window([string]$Class, [string]$Path) {
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline) {
+            $h = [Assist.Window]::FindWindowW($Class, [NullString]::Value)
+            [uint32]$id = 0
+            [void][Assist.Window]::GetWindowThreadProcessId($h, [ref]$id)
+            if ($id -and (Get-Process -Id $id -ErrorAction SilentlyContinue).Path -eq $Path) { return $h }
+            Start-Sleep -Milliseconds 200
+        }
+        throw "No $Class of $Path"
     }
+    # The same exe with a lower number in its version (VS_FIXEDFILEINFO).
+    $older = Join-Path (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'Old Assist')).FullName 'TailRemote.exe'
+    $bytes = [IO.File]::ReadAllBytes($target)
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+    $at = $text.IndexOf("$([char]0xBD)$([char]0x04)$([char]0xEF)$([char]0xFE)$([char]0)$([char]0)$([char]1)$([char]0)", [StringComparison]::Ordinal)
+    if ($at -lt 0) { throw 'No version in the exe' }
+    [Array]::Clear($bytes, $at + 8, 8)
+    $bytes[$at + 10] = 1 # 1.0.0.0
+    [IO.File]::WriteAllBytes($older, $bytes)
+    $first = Start-Process -FilePath $older -PassThru
+    [void](Wait-Window 'TailRemoteHost' $older)
+    [void](Wait-Window 'TailRemote.NativePanel' $older)
+    $p = Start-Process -FilePath $target -PassThru
+    $h = Wait-Window 'TailRemoteHost' $target
+    $panel = Wait-Window 'TailRemote.NativePanel' $target
+    if (!$first.HasExited -or (Get-Process TailRemote | Where-Object Path -eq $older)) { throw 'The older app is still running' }
     Start-Sleep 3
     if ($policy.Rules | Where-Object { $_.Name -like 'TailRemote (*' }) { throw 'A port was opened that nobody asked for' }
+    [void][Assist.Window]::PostMessageW($panel, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     [void][Assist.Window]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'The app did not quit' }
     if (Find-AssistRule) { throw 'The rule is still there after quitting' }
