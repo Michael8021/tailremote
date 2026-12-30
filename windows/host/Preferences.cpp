@@ -6,7 +6,9 @@
 #include "Firewall.h"
 #include "Json.h"
 #include "I18n.h"
+#include "ProtectedFs.h"
 #include "SettingsStore.h"
+#include "Standing.h"
 #include "TailHTTP.h"
 #include "Tailnet.h"
 #include "WinFs.h"
@@ -76,7 +78,11 @@ void markLoginItemConfigured() {
     RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
 }
 }
+// Without an administrator account the single exe starts from the Run key like any other program.
+static bool usesLoginTask() { return isSingleExe() && fs::isCurrentProcessElevated(); }
+
 bool launchAtLogin() {
+    if (usesLoginTask()) return loginTask();
     auto cmd = loginCommand();
     return !cmd.empty() && _wcsicmp(read(run, L"TailRemote").c_str(), cmd.c_str()) == 0;
 }
@@ -94,13 +100,13 @@ void ensureDefaultLaunchAtLogin() {
         RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
     }
 }
-void removeLaunchAtLogin() {
-    if (launchAtLogin()) removeValue(run, L"TailRemote");
+void dropUselessLoginEntry() {
+    if (usesLoginTask()) removeValue(run, L"TailRemote");
 }
 void clearUserData() {
     removeFirewallRules();
     removeAssistRule();
-    removeLaunchAtLogin();
+    removeValue(run, L"TailRemote");
     RegDeleteTreeW(HKEY_CURRENT_USER, appUserKey);
     const auto removeIn = [](const KNOWNFOLDERID& folder, const wchar_t* name) {
         PWSTR base = nullptr;
@@ -143,7 +149,12 @@ std::string skippedUpdateVersion() {
 }
 bool saveSettings(JsonVal settings, std::string* err) {
     if (auto login = settings["launchAtLogin"]; login.isBool()) {
-        if (login.boolean()) {
+        if (usesLoginTask()) {
+            if (!setLoginTask(login.boolean())) {
+                if (err) *err = "Could not change login startup";
+                return false;
+            }
+        } else if (login.boolean()) {
             auto cmd = loginCommand();
             if (cmd.empty()) {
                 if (err) *err = "Cannot resolve executable directory";

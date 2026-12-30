@@ -4,6 +4,7 @@
 #include "ProtectedFs.h"
 #include "SetupError.h"
 #include "SmallContainers.h"
+#include "Standing.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <aclapi.h>
@@ -502,6 +503,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
 
     auto hostExe = fs::join(targetDir, L"TailRemote.exe");
     tv::ensureFirewallRules(hostExe);
+    tv::removeStandingCopy(); // Of the single exe, which would start by itself as well.
 
     // Start Menu shortcut (always) + optional Desktop shortcut & system PATH
     createStartMenuShortcut(hostExe);

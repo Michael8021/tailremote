@@ -3,6 +3,7 @@
 #include "media/DesktopSync.h"
 #include "Firewall.h"
 #include "SettingsStore.h"
+#include "Standing.h"
 #include "Tailnet.h"
 #include "ProtectedFs.h"
 #include "WinFs.h"
@@ -367,7 +368,48 @@ struct ScopedMutexLock {
         }
     }
 };
+
+// Fork: the service runs the standing copy, never the exe in the Downloads folder.
+int installFromStandingCopy() {
+    const auto exe = standingExe();
+    if (!placeStandingCopy()) return static_cast<int>(packSetupError(SetupStage::ServiceConfig, ERROR_ACCESS_DENIED));
+    std::wstring cmd = L"\"" + exe + L"\" --install-service";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return static_cast<int>(packSetupError(SetupStage::ServiceConfig, GetLastError()));
+    CloseHandle(pi.hThread);
+    WinHandle process{pi.hProcess};
+    DWORD code = 1;
+    WaitForSingleObject(process, INFINITE);
+    GetExitCodeProcess(process, &code);
+    return static_cast<int>(code);
+}
+
+bool stopAndWait(SC_HANDLE svc, DWORD& error) {
+    SERVICE_STATUS_PROCESS ssp{};
+    if (!queryServiceStatus(svc, ssp)) {
+        error = GetLastError();
+        return false;
+    }
+    if (ssp.dwCurrentState == SERVICE_STOPPED) return true;
+    SERVICE_STATUS status{};
+    if (ssp.dwCurrentState != SERVICE_STOP_PENDING && !ControlService(svc, SERVICE_CONTROL_STOP, &status)) {
+        error = GetLastError();
+        return false;
+    }
+    DWORD state = ssp.dwCurrentState;
+    error = ERROR_SERVICE_REQUEST_TIMEOUT;
+    return waitWhileServiceState(svc, SERVICE_STOP_PENDING, 10000, nullptr, state) && state == SERVICE_STOPPED;
+}
 } // namespace
+
+bool stopService() {
+    ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
+    ScHandle svc{scm ? OpenServiceW(scm, kServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS) : nullptr};
+    DWORD error = 0;
+    return svc && stopAndWait(svc, error);
+}
 
 void wakeDisplay() {
     syncInputDesktop();
@@ -438,6 +480,7 @@ bool serviceManaged() {
 }
 
 int installService() {
+    if (isSingleExe() && !installedBesides() && !runsAsStandingCopy()) return installFromStandingCopy();
     const std::wstring exeDir = executableDirectory();
     const std::wstring exePath = fs::join(exeDir, L"TailRemote.exe");
     if (!fs::isTrustedServiceExecutable(exePath)) {
@@ -523,17 +566,8 @@ int uninstallService() {
             ? (settings::restoreServiceUserAccess() ? 0 : static_cast<int>(packSetupError(SetupStage::ServiceRemove, ERROR_ACCESS_DENIED)))
             : static_cast<int>(packSetupError(SetupStage::ServiceRemove, err));
     }
-    SERVICE_STATUS_PROCESS ssp{};
-    if (!queryServiceStatus(svc, ssp))
-        return static_cast<int>(packSetupError(SetupStage::ServiceRemove, GetLastError()));
-    if (ssp.dwCurrentState != SERVICE_STOPPED) {
-        SERVICE_STATUS status{};
-        if (ssp.dwCurrentState != SERVICE_STOP_PENDING && !ControlService(svc, SERVICE_CONTROL_STOP, &status))
-            return static_cast<int>(packSetupError(SetupStage::ServiceRemove, GetLastError()));
-        DWORD state = ssp.dwCurrentState;
-        if (!waitWhileServiceState(svc, SERVICE_STOP_PENDING, 10000, nullptr, state) || state != SERVICE_STOPPED)
-            return static_cast<int>(packSetupError(SetupStage::ServiceRemove, ERROR_SERVICE_REQUEST_TIMEOUT));
-    }
+    DWORD stopError = 0;
+    if (!stopAndWait(svc, stopError)) return static_cast<int>(packSetupError(SetupStage::ServiceRemove, stopError));
     if (!settings::restoreServiceUserAccess())
         return static_cast<int>(packSetupError(SetupStage::ServiceRemove, ERROR_ACCESS_DENIED));
     if (!DeleteService(svc)) {
@@ -542,6 +576,7 @@ int uninstallService() {
             return static_cast<int>(packSetupError(SetupStage::ServiceRemove, err));
         }
     }
+    if (isSingleExe() && !installedBesides()) removeFirewallRules(); // The service added them.
     return 0;
 }
 

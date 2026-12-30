@@ -77,7 +77,63 @@ try {
     [void][Assist.Window]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'The app did not quit' }
     if (Find-AssistRule) { throw 'The rule is still there after quitting' }
-    # Uninstalling leaves nothing, whatever the folder is called.
+    # It starts by itself only when asked to, and then from a copy that only administrators can change.
+    function Wait-For([string]$What, [scriptblock]$Check) {
+        $deadline = (Get-Date).AddSeconds(40)
+        while (!(& $Check)) {
+            if ((Get-Date) -gt $deadline) { throw "Timed out: $What" }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    function Press([string]$Id) {
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/panel.ps1" press $Id
+        if ($LASTEXITCODE) { throw "Cannot press $Id" }
+    }
+    function Get-Task { Get-ScheduledTask -TaskName TailRemote -ErrorAction Ignore }
+    function Get-Unlock { Get-CimInstance Win32_Service -Filter "Name='TailRemote'" }
+    $standing = "$env:ProgramFiles\TailRemote Single\TailRemote.exe"
+    # The service, and the host it starts at the desktop.
+    function Test-Unlock {
+        $service = Get-Unlock
+        $service -and $service.State -eq 'Running' -and $service.PathName -eq "`"$standing`" --service" -and
+            (Get-Process TailRemote -ErrorAction Ignore | Where-Object { $_.Path -eq $standing -and $_.SessionId })
+    }
+    function Test-Same([string]$A, [string]$B) {
+        (Test-Path -LiteralPath $A) -and (Get-FileHash -LiteralPath $A).Hash -eq (Get-FileHash -LiteralPath $B).Hash
+    }
+    Start-Process -FilePath $older
+    [void](Wait-Window 'TailRemote.NativePanel' $older)
+    if ((Get-Task) -or (Get-Unlock) -or (Test-Path $standing)) { throw 'It starts by itself without being asked' }
+    Press Login
+    Wait-For 'the login task' { Get-Task }
+    $task = Get-Task
+    if ($task.Actions[0].Execute -ne $standing -or $task.Actions[0].Arguments -ne '--tray' -or $task.Principal.RunLevel -ne 'Highest' -or
+        $task.Settings.ExecutionTimeLimit -ne 'PT0S' -or $task.Settings.DisallowStartIfOnBatteries) { throw "Unexpected task: $(Export-ScheduledTask TailRemote)" }
+    if (!(Test-Same $standing $older)) { throw 'The copy is not this exe' }
+    $writers = (Get-Acl $standing).Access + (Get-Acl (Split-Path $standing)).Access |
+        Where-Object { $_.IdentityReference -notmatch 'SYSTEM|Administrators' -and $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write, Delete' }
+    if ($writers) { throw "Others can change the copy: $($writers.IdentityReference)" }
+    Press RemoteUnlock
+    Wait-For 'remote unlock' { Test-Unlock }
+    [void](Wait-Window 'TailRemoteHost' $older)
+    # Opening a newer exe brings the copy along.
+    Start-Process -FilePath $target
+    [void](Wait-Window 'TailRemote.NativePanel' $target)
+    Wait-For 'the newer copy' { (Test-Same $standing $target) -and (Test-Unlock) }
+    Press RemoteUnlock
+    Wait-For 'remote unlock to go' { !(Get-Unlock) }
+    if ($policy.Rules | Where-Object { $_.Name -like 'TailRemote (*' }) { throw 'The rules of the service are still there' }
+    Start-Sleep 3 # The app takes over from the service.
+    $panel = Wait-Window 'TailRemote.NativePanel' $target
+    $h = Wait-Window 'TailRemoteHost' $target
+    [void][Assist.Window]::PostMessageW($panel, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    [void][Assist.Window]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-For 'the app to quit' { !(Get-Process TailRemote -ErrorAction Ignore) }
+    Start-ScheduledTask TailRemote # As at login.
+    $h = Wait-Window 'TailRemoteHost' $standing
+    [void][Assist.Window]::PostMessageW($h, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-For 'the copy to uninstall itself' { !(Get-Task) -and !(Test-Path (Split-Path $standing)) }
+    # Uninstalling leaves nothing, whatever the folder is called and whatever is turned on.
     $gone = Join-Path (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'A & B %TEMP% ^ (1)!')).FullName 'TailRemote (1).exe'
     Copy-Item -LiteralPath $target -Destination $gone
     $p = Start-Process -FilePath $gone -PassThru
@@ -85,15 +141,20 @@ try {
     [void](Wait-Window 'TailRemote.NativePanel' $gone)
     Start-Sleep 2
     if (!(Test-Path "$env:ProgramData\TailRemote")) { throw 'No settings to clear, so this proves nothing' }
+    Press Login
+    Wait-For 'the login task' { Get-Task }
+    Press RemoteUnlock
+    Wait-For 'remote unlock' { Test-Unlock }
+    Wait-For 'the first app to quit' { $p.HasExited }
+    $h = Wait-Window 'TailRemoteHost' $gone
     [void][Assist.Window]::PostMessageW($h, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
-    if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'The app did not quit' }
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Test-Path -LiteralPath $gone) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    foreach ($left in $gone, "$env:ProgramData\TailRemote", "$env:LOCALAPPDATA\TailRemote", 'HKCU:\Software\TailRemote') {
+    Wait-For 'the exe to delete itself' { !(Test-Path -LiteralPath $gone) }
+    if ((Get-Task) -or (Get-Unlock)) { throw 'It would still start by itself' }
+    foreach ($left in $gone, (Split-Path $standing), 'HKLM:\Software\TailRemote', "$env:ProgramData\TailRemote", "$env:LOCALAPPDATA\TailRemote", 'HKCU:\Software\TailRemote') {
         if (Test-Path -LiteralPath $left) { throw "Left behind: $left" }
     }
     if (!(Test-Path -LiteralPath $target)) { throw 'It deleted another exe' }
-    Write-Host 'Verified taking over from an older exe, quitting and uninstalling'
+    Write-Host 'Verified taking over from an older exe, starting by itself, quitting and uninstalling'
 } finally {
     if (Find-AssistRule) { $policy.Rules.Remove($name) }
 }

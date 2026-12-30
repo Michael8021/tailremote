@@ -341,7 +341,8 @@ std::string deviceName();
 std::string deviceType();
 bool launchAtLogin();
 void ensureDefaultLaunchAtLogin();
-void removeLaunchAtLogin();
+// Earlier versions of the single exe left an entry in the Run key that Windows does not start.
+void dropUselessLoginEntry();
 // Settings, startup entry, firewall rules and pasted files. Call it last, when nothing uses them.
 void clearUserData();
 std::string resolvedLanguage();
@@ -382,7 +383,7 @@ inline bool configureServeWith(const Tailnet& net, std::string& err, TailnetErrK
 }
 
 // The downloaded exe that carries the web client itself, made by portable.ps1. It asks for
-// administrator rights, so it must never start by itself from a folder anybody can write to.
+// administrator rights, so it never starts by itself from where it was saved (see Standing.h).
 bool isSingleExe();
 std::wstring executablePath(); // A browser may have saved the portable exe under another name.
 std::wstring executableDirectory();

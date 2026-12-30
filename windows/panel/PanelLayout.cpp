@@ -1,4 +1,5 @@
 #include "PanelState.h"
+#include "Standing.h"
 
 namespace panel_ui {
 
@@ -762,8 +763,9 @@ void render(bool forceLayout) {
         updateTooltipText(FooterVersion, footerTip);
     }
 
-    // Fork: the single exe never starts by itself (see isSingleExe). An existing service can still be removed.
-    if (tv::isSingleExe()) {
+    // Fork: next to an installed TailRemote, which starts by itself, the single exe can only turn that off.
+    static const bool besides = tv::isSingleExe() && tv::installedBesides();
+    if (besides) {
         showIfChanged(Login, false);
         showIfChanged(RemoteUnlock, model.remoteUnlock || serviceBusy);
     }

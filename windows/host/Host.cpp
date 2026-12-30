@@ -322,7 +322,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         auto syncDirectFirewall = [&](uint16_t port) -> bool {
             if (test || options) return true;
             // Fork: the single exe always has the rights to do it, but opens the port only when asked.
-            if (!persist && isSingleExe()) return false;
+            if (!persist && isSingleExe() && !serviceManaged()) return false;
             if (ensureFirewallRules({}, port)) return true;
             if (!persist) return false;
             return requestElevatedFirewallSync();

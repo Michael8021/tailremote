@@ -7,7 +7,9 @@
 #include "I18n.h"
 #include "Json.h"
 #include "Service.h"
+#include "ProtectedFs.h"
 #include "SettingsStore.h"
+#include "Standing.h"
 #include "Tailnet.h"
 #include "transfer/Transfer.h"
 #include "updater/Updater.h"
@@ -366,16 +368,6 @@ void finishClosingPanelForQuit() {
     }
 }
 
-uint64_t fileVersion(const std::wstring& path) {
-    DWORD ignored = 0;
-    std::vector<BYTE> data(GetFileVersionInfoSizeW(path.c_str(), &ignored));
-    VS_FIXEDFILEINFO* info = nullptr;
-    UINT size = 0;
-    if (data.empty() || !GetFileVersionInfoW(path.c_str(), 0, static_cast<DWORD>(data.size()), data.data()) ||
-        !VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &size) || !info) return 0;
-    return (static_cast<uint64_t>(info->dwFileVersionMS) << 32) | info->dwFileVersionLS;
-}
-
 // An older single exe that still runs would open its own window and leave this one unused.
 // It is asked to quit, never killed; an installed copy is left alone.
 void replaceOlderSingleExe() {
@@ -393,8 +385,8 @@ void replaceOlderSingleExe() {
     if (!image) return;
     const bool single = FindResourceW(image, L"WEB_INDEX_HTML", RT_RCDATA) != nullptr;
     FreeLibrary(image);
-    const uint64_t running = fileVersion(path);
-    if (!single || !running || running >= fileVersion(tv::executablePath())) return;
+    const uint64_t running = tv::fileVersion(path);
+    if (!single || !running || running >= tv::fileVersion(tv::executablePath())) return;
     std::vector<DWORD> closed;
     closeOpenPanelsForPort(trayApiPort(), closed);
     closeExistingTrayAndWait(10000);
@@ -416,9 +408,8 @@ void quitApp(HWND window) {
 
 // An installed copy shares the settings and has its own uninstaller.
 bool canUninstall() {
-    return tv::isSingleExe() && !tv::serviceInstalled() &&
-           RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\TailRemote", L"InstallLocation", RRF_RT_REG_SZ,
-                        nullptr, nullptr, nullptr) != ERROR_SUCCESS;
+    return tv::isSingleExe() && !tv::installedBesides() &&
+           (tv::fs::isCurrentProcessElevated() || (!tv::serviceInstalled() && !tv::fs::exists(tv::standingExe())));
 }
 
 // A running exe cannot delete itself, so a hidden command prompt does it once this process is gone.
@@ -428,9 +419,11 @@ void deleteOwnExe() {
     wchar_t system[MAX_PATH]{};
     if (exe.empty() || !GetSystemDirectoryW(system, MAX_PATH)) return;
     SetEnvironmentVariableW(L"TAILREMOTE_EXE", exe.c_str());
+    if (tv::runsAsStandingCopy()) SetEnvironmentVariableW(L"TAILREMOTE_DIR", tv::fs::parentPath(exe).c_str());
     const std::wstring cmd = std::wstring(system) + L"\\cmd.exe";
     std::wstring line = L"\"" + cmd + L"\" /d /v:on /s /c \"for /l %i in (1,1,30) do @if exist \"!TAILREMOTE_EXE!\" "
-                        L"(del /f /q \"!TAILREMOTE_EXE!\" & ping -n 2 127.0.0.1)\"";
+                        L"(del /f /q \"!TAILREMOTE_EXE!\" & ping -n 2 127.0.0.1)"
+                        L" & if defined TAILREMOTE_DIR rd \"!TAILREMOTE_DIR!\"\"";
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(cmd.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, system, &si, &pi)) return;
@@ -581,11 +574,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         return result;
     }
 
+    if (arg != L"--tray" && tv::isSingleExe()) {
+        replaceOlderSingleExe();
+        tv::refreshStandingCopy();
+    }
     const bool managedService = tv::serviceManaged();
     const bool serviceMode = managedService || isServiceHostRunning();
     HANDLE hostSingle = nullptr;
     if (!serviceMode) {
-        if (arg != L"--tray" && tv::isSingleExe()) replaceOlderSingleExe();
         hostSingle = CreateMutexW(nullptr, FALSE, L"Local\\TailRemote.Host");
         const DWORD err = GetLastError();
         const bool hostExists = (hostSingle && err == ERROR_ALREADY_EXISTS) ||
@@ -603,8 +599,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         return 0;
     }
     // Fork: a downloaded exe is often for one session only, so it starts at login only if asked to.
-    // The single exe never does: with administrator rights, whoever replaces the file would get them too.
-    if (tv::isSingleExe()) tv::removeLaunchAtLogin();
+    if (tv::isSingleExe()) tv::dropUselessLoginEntry();
     else if (tv::updater::isInstalledBuild()) tv::ensureDefaultLaunchAtLogin();
 
     taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
@@ -692,8 +687,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         CloseHandle(stopEvent);
         stopEvent = nullptr;
     }
-    if (uninstallRequested) tv::clearUserData();
-    else if (tv::isSingleExe()) tv::removeAssistRule();
+    if (uninstallRequested) {
+        if (tv::serviceInstalled()) tv::uninstallService();
+        tv::removeStandingCopy();
+        tv::clearUserData();
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"Software\\TailRemote");
+    } else if (tv::isSingleExe()) {
+        tv::removeAssistRule();
+    }
     CloseHandle(traySingle);
     if (hostSingle) CloseHandle(hostSingle);
     if (uninstallRequested) deleteOwnExe();
