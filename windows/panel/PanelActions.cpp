@@ -492,7 +492,9 @@ void connectPeer(size_t i) {
             SetTimer(window, 9, UINT(nextExpiry - cur + 50), nullptr);
         invalidateControl(FirstPeer + int(i));
     };
-    if (focusExistingPeerWindow(peers[i].name)) {
+    // Fork: a window that lost its session, as after a restart of that PC, does not come back by being
+    // brought to the front. A new one does, and the old one closes itself (tabChannel in session.js).
+    if (peers[i].viewing && focusExistingPeerWindow(peers[i].name)) {
         armCooldown(600);
         return;
     }

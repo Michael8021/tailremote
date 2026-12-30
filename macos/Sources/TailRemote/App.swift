@@ -596,9 +596,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func openViewerURL(
         _ url: URL,
         peerName: String,
+        viewing: Bool,
         completion: @escaping @MainActor ((opened: Bool, focusedExisting: Bool)) -> Void
     ) {
-        if focusExistingViewerWindow(peerName: peerName, host: url.host) {
+        // Fork: a window that lost its session, as after a restart of that computer, does not come back by
+        // being brought to the front. A new one does, and the old one closes itself (tabChannel in session.js).
+        if viewing, focusExistingViewerWindow(peerName: peerName, host: url.host) {
             completion((true, true))
             return
         }
@@ -663,7 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     let matchedPeer = self.peers.first { $0.id == id }
                     let peerName = matchedPeer?.name ?? fallbackTitle
-                    self.openViewerURL(url, peerName: peerName) { [weak self] openResult in
+                    let opened: @MainActor ((opened: Bool, focusedExisting: Bool)) -> Void = { [weak self] openResult in
                         guard let self else { return }
                         guard openResult.opened else {
                             self.openingPeerIDs.removeAll { $0 == id }
@@ -682,6 +685,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     self.openingPeerIDs.removeAll { $0 == id }
                                 }
                             }
+                        }
+                    }
+                    PeerDiscovery.probeViewing(url: url) { viewing in
+                        DispatchQueue.main.async {
+                            self.openViewerURL(url, peerName: peerName, viewing: viewing ?? true, completion: opened)
                         }
                     }
                 }

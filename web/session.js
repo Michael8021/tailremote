@@ -202,9 +202,13 @@ export function initSession({
     tabChannel.onmessage = ({ data }) => {
       if (!data || data.type !== 'claim' || data.tabId === tabId) return;
       const display = getDisplay();
-      if (!display || data.displayId !== display.id || !current) return;
+      if (!display || data.displayId !== display.id) return;
+      const lost = !current || ['disconnected', 'failed', 'closed'].includes(current.pc?.connectionState);
       suppressAutoReconnect = true;
       stopSession();
+      // Fork: "Connect" opens a new window where this one has lost its session. A browser refuses to
+      // close a tab that somebody has been using.
+      if (lost) window.close();
       ov()?.showConnection(t('conn.activeOtherTab'), true);
     };
   }
