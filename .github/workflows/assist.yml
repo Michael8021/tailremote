@@ -1,19 +1,27 @@
 name: Remote Assist
 
+# Only when asked: development is tested on our own computers (assist/test.sh and a real Windows PC).
+#   build: the Windows apps to try, nothing else.
+#   release: "ready" passes when the apps build, connect, update and uninstall; deploy.sh needs only that.
+#            The other jobs hold nothing up. deploy.sh says which of them failed.
 on:
-  push:
-    branches: [assist]
   workflow_dispatch:
+    inputs:
+      what:
+        type: choice
+        options: [release, build]
+        default: release
 
 permissions:
   contents: read
 
 concurrency:
-  group: assist-${{ github.ref }}
+  group: assist-${{ inputs.what }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   relay:
+    if: inputs.what == 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -22,6 +30,7 @@ jobs:
 
   # Direct connections, and what replaces them, between simulated home, strict and UDP-less networks.
   nat:
+    if: inputs.what == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -58,6 +67,7 @@ jobs:
           node assist/e2e/latency/latency.mjs out/latencyhost out/v.h264
 
   macos:
+    if: inputs.what == 'release'
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -115,6 +125,7 @@ jobs:
 
   # A server from nothing, an update, an update that does not work, and the way back.
   deploy:
+    if: inputs.what == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -162,6 +173,7 @@ jobs:
           ./windows/release.ps1 -Version $env:VERSION -Cache "$env:RUNNER_TEMP\build" -SkipBuild
           ./windows/portable.ps1 -Zip (Get-Item dist/*-windows-x64.zip).FullName -Out dist/TailRemote.exe
       - name: Verify portable firewall rule, repeat and folder move
+        if: inputs.what == 'release'
         shell: pwsh
         run: ./assist/e2e/firewall.ps1 -Exe dist/TailRemote.exe -Setup (Get-Item dist/*-setup.exe).FullName
       # Artifacts of a public repository are public, and the installer names the relay.
@@ -184,11 +196,13 @@ jobs:
             dist/TailRemote.exe.enc
           if-no-files-found: error
       - name: Panel smoke test
+        if: inputs.what == 'release'
         shell: pwsh
         env:
           TAILREMOTE_ASSIST_SERVER: ''
         run: ./tests/gui/windows_ui_smoke.ps1 -ExePath "$env:OUT_DIR/TailRemote.exe" -MaxSeconds 60
       - name: Build in Chinese
+        if: inputs.what == 'release'
         shell: pwsh
         run: |
           # The runner shows English and Windows picks the language, so pin it in a throwaway build.
@@ -206,11 +220,13 @@ jobs:
           go build -o ../e2e/relay.exe ./relay
           Pop-Location
       - name: Encrypt for the end to end tests
+        if: inputs.what == 'release'
         shell: bash
         env:
           PACKAGE_KEY: ${{ secrets.ASSIST_PACKAGE_KEY }}
         run: tar -C e2e -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PACKAGE_KEY -out e2e.enc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.what == 'release'
         with:
           name: e2e-encrypted
           retention-days: 1
@@ -220,6 +236,9 @@ jobs:
   # One machine for each, as the Windows app always uses the same ports.
   e2e:
     needs: windows
+    if: inputs.what == 'release'
+    # The first two are what must work; see "ready".
+    continue-on-error: ${{ !contains(fromJSON('["", "--relay-only"]'), matrix.mode) }}
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
@@ -259,3 +278,11 @@ jobs:
           retention-days: 7
           path: shots
           if-no-files-found: ignore
+
+  # What deploy.sh waits for.
+  ready:
+    needs: [relay, windows, e2e]
+    if: inputs.what == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo Ready to release

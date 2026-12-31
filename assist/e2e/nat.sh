@@ -117,7 +117,9 @@ run() { # run <number> <viewer kind> <host kind> <expected path>
   fi
   node "$here/assist.mjs" --relay "$relay" --host "$work/$h" --engine "$engine" --video "$video" --port $((18790 + i * 200)) \
     --public "$public" --other "$other" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" ${trace:+--trace "$trace"} ${6:+--max-latency "$6"} >"$work/$i.log" 2>&1 &&
-    touch "$work/$i.passed"
+    { touch "$work/$i.passed"; return; }
+  # What the routers still know, before they forget it.
+  for r in "$v" "$h"; do echo "router $r"; ip netns exec "$r-nat" cat /proc/net/nf_conntrack | grep udp; done >>"$work/$i.log" 2>&1 || true
 }
 
 n=0 failed=0

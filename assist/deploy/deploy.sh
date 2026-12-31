@@ -47,7 +47,7 @@ $1")"
 remote() { remote_with "$1" < /dev/null; }
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; git -C "$root" worktree prune' EXIT
 
 # ---- What gets deployed ----
 
@@ -58,22 +58,39 @@ fetch_apps() {
     cp "$MAC_ZIP" "$work/stage/download/TailRemote.zip"
     return
   fi
-  # The newest build of exactly this code. Notes may have changed since.
-  local run sha found=
+  # The newest build of exactly this code that is ready. Notes and tests may have changed since.
+  local run sha jobs found=
   local repo; repo=$(git -C "$root" remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
   while read -r run sha; do
-    if git -C "$root" diff --quiet "$sha" HEAD -- . ':!*.md' ':!*.MD' ':!assist/deploy' 2>/dev/null; then found=$run; break; fi
-  done < <(gh run list -R "$repo" --workflow assist.yml --status success -L 20 --json databaseId,headSha --jq '.[]|"\(.databaseId) \(.headSha)"')
-  [ -n "$found" ] || die "No finished build of this commit. Push it and wait for the Remote Assist workflow."
+    git -C "$root" diff --quiet "$sha" HEAD -- . ':!*.md' ':!*.MD' ':!assist/deploy' ':!assist/e2e' ':!assist/test.sh' ':!tests' ':!.github' 2>/dev/null || continue
+    jobs=$(gh run view "$run" -R "$repo" --json jobs --jq '.jobs[]|"\(if .conclusion == "" then .status else .conclusion end) \(.name)"')
+    if grep -qx 'success ready' <<<"$jobs"; then found=$run; break; fi
+  done < <(gh run list -R "$repo" --workflow assist.yml -L 20 --json databaseId,headSha --jq '.[]|"\(.databaseId) \(.headSha)"')
+  [ -n "$found" ] || die "No build of this code is ready. Push it, then: gh workflow run assist.yml --ref <branch>"
   echo "Build $found"
-  gh run download "$found" -R "$repo" -n installer-encrypted -n mac-encrypted -D "$work/ci"
+  grep -v '^success ' <<<"$jobs" | sed 's/^/Not passed, holds nothing up: /' || true
+  gh run download "$found" -R "$repo" -n installer-encrypted -D "$work/ci"
+  gh run download "$found" -R "$repo" -n mac-encrypted -D "$work/ci" 2>/dev/null || build_mac "$sha"
   local file
   mv "$(find "$work/ci" -name "*-setup.exe.enc")" "$work/ci/TailRemote-setup.exe.enc"
   for file in TailRemote.exe TailRemote-setup.exe TailRemote.zip; do
+    [ ! -e "$work/stage/download/$file" ] || continue
     openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$PACKAGE_KEY_FILE" \
       -in "$(find "$work/ci" -name "$file.enc")" -out "$work/stage/download/$file"
   done
   [ -z "$MAC_SIGNING" ] || sign_mac
+}
+
+# GitHub is often short of Macs. From the commit the other apps were built from, so that all have the same version.
+build_mac() {
+  [ "$(uname)" = Darwin ] || die "GitHub has not built the Mac app yet, and this is not a Mac."
+  echo "GitHub has no Mac app of this build; building it here."
+  local tree=$work/source
+  git -C "$root" worktree add -q --detach "$tree" "$1"
+  if ! TAILREMOTE_ASSIST_SERVER=$DOMAIN "$tree/assist/macbuild.sh" >"$work/mac.log" 2>&1; then
+    tail -n 30 "$work/mac.log" >&2; die "The Mac app does not build."
+  fi
+  ditto -c -k --norsrc --keepParent "$tree/macos/.build/TailRemote.app" "$work/stage/download/TailRemote.zip"
 }
 
 # Without a certificate of its own the app is a new one to macOS after every update, and the
