@@ -181,7 +181,7 @@ void Session::checkInputBlock() {
     const InputBlock block = inputBlock();
     if (block == InputBlock::None) return;
     if (block == InputBlock::AdminWindow) leaveAdminWindow();
-    const uint8_t frame[2] = {0x17u, static_cast<uint8_t>(block)};
+    const uint8_t frame[2] = {0x40u, static_cast<uint8_t>(block)}; // Upstream's numbers end below that.
     sendBinary(frame, sizeof(frame));
 }
 

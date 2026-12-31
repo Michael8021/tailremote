@@ -367,7 +367,10 @@ try {
   shot('3-active');
   await page.mouse.move(400, 300);
   if (!opt.gentle) await page.mouse.click(420, 320);
-  await page.waitForTimeout(5000);
+  await page.waitForTimeout(1500);
+  const notice = await page.locator('#transferToastText').innerText();
+  assert(!notice, `a click on the desktop brings a notice: ${notice}`);
+  await page.waitForTimeout(3500);
   const pathShown = () => page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()).then((s) => s.networkPath), sessionID);
   if (opt['no-udp']) {
     await page.waitForTimeout(10000);

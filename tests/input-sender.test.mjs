@@ -625,7 +625,10 @@ test('inputSender sends plain ASCII sas over reliable channel and flushes pendin
 });
 
 test('decodeHostMessage says why Windows ignores the input', () => {
-  assert.deepEqual(decodeHostMessage(new Uint8Array([0x17, 1])), { type: 'input-blocked', reason: 'admin' });
-  assert.deepEqual(decodeHostMessage(new Uint8Array([0x17, 2])), { type: 'input-blocked', reason: 'secure' });
-  assert.equal(decodeHostMessage(new Uint8Array([0x17])), null);
+  assert.deepEqual(decodeHostMessage(new Uint8Array([0x40, 1])), { type: 'input-blocked', reason: 'admin' });
+  assert.deepEqual(decodeHostMessage(new Uint8Array([0x40, 2])), { type: 'input-blocked', reason: 'secure' });
+  assert.equal(decodeHostMessage(new Uint8Array([0x40])), null);
+  // Sent after every click, for the apps: whether it hit a text field.
+  assert.equal(decodeHostMessage(new Uint8Array([0x17, 0, 0, 0, 0, 0])), null);
+  assert.equal(decodeHostMessage(new Uint8Array([0x17, 1, 0, 0, 0, 0])), null);
 });

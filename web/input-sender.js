@@ -14,7 +14,8 @@ const BIN_CLIPBOARD_FILE = 0x13;
 const BIN_SAS_RESULT = 0x14;
 const BIN_CLIPBOARD_RICH = 0x15;
 const BIN_HOST_UPDATE = 0x16;
-const BIN_INPUT_BLOCKED = 0x17;
+// 0x17 says whether a text field was clicked, for the apps. The fork's own numbers start at 0x40.
+const BIN_INPUT_BLOCKED = 0x40;
 
 const HOST_UPDATE_STATES = ['idle', 'checking', 'available', 'downloading', 'verifying', 'installing', 'error'];
 const utf8Encoder = new TextEncoder();
