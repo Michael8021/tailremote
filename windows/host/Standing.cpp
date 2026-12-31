@@ -124,13 +124,38 @@ void rememberTask(bool on) {
 }
 } // namespace
 
-std::wstring standingExe() {
+namespace {
+std::wstring inProgramFiles(const wchar_t* folder) {
     PWSTR base = nullptr;
     std::wstring path;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &base)) && base)
-        path = fs::join(fs::join(base, L"TailRemote Single"), L"TailRemote.exe");
+        path = fs::join(fs::join(base, folder), L"TailRemote.exe");
     CoTaskMemFree(base);
     return path;
+}
+
+bool copyProtected(const std::wstring& target) {
+    if (!fs::ensureProtectedDirectory(fs::parentPath(target), fs::kProtectedInstallDirSddl)) return false;
+    const auto fresh = target + L".new";
+    return copySelf(fresh) && fs::applyProtectedInstallSecurity(fresh, false) && moveOver(fresh, target);
+}
+} // namespace
+
+std::wstring standingExe() { return inProgramFiles(L"TailRemote Single"); }
+
+std::wstring placeSessionCopy() {
+    const auto own = executablePath();
+    if (own.empty() || !fs::isCurrentProcessElevated()) return {};
+    if (fs::isTrustedServiceExecutable(own)) return own;
+    const auto target = inProgramFiles(L"TailRemote Assist");
+    return !target.empty() && copyProtected(target) && fs::isTrustedServiceExecutable(target) ? target : std::wstring{};
+}
+
+void removeSessionCopy() {
+    const auto target = inProgramFiles(L"TailRemote Assist");
+    if (target.empty() || !fs::isCurrentProcessElevated() || !fs::exists(fs::parentPath(target))) return;
+    for (int i = 0; i < 50 && !DeleteFileW(target.c_str()) && fs::exists(target); ++i) Sleep(100); // It has only just ended.
+    fs::removeAll(fs::parentPath(target));
 }
 
 bool runsAsStandingCopy() {
@@ -158,10 +183,8 @@ bool placeStandingCopy() {
     const auto target = standingExe();
     if (own.empty() || target.empty() || !fs::isCurrentProcessElevated()) return false;
     if (runsAsStandingCopy()) return true;
-    if (!fs::ensureProtectedDirectory(fs::parentPath(target), fs::kProtectedInstallDirSddl)) return false;
     if (fs::exists(target) && fileVersion(target) >= fileVersion(own)) return fs::isTrustedServiceExecutable(target);
-    const auto fresh = target + L".new";
-    return copySelf(fresh) && fs::applyProtectedInstallSecurity(fresh, false) && moveOver(fresh, target);
+    return copyProtected(target);
 }
 
 bool isSingleExe(const std::wstring& path) {

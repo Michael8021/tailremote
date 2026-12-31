@@ -34,4 +34,7 @@ int startService();
 int requestStartService();
 ServiceStartResult ensureServiceRunning(bool allowElevation, const std::atomic_bool* cancel = nullptr);
 int runService();
+// Starts an exe that only administrators can change as the system, at the desktop of this process.
+bool launchAsSystem(const std::wstring& exe, const std::wstring& arguments);
+int runLaunchService(DWORD session, const std::wstring& arguments);
 }

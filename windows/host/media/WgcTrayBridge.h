@@ -10,6 +10,8 @@
 
 namespace tv {
 bool readTrayTextFocus(RECT bounds, std::array<uint8_t, 6>& frame);
+// The process that captures for this one, besides one of the same exe.
+void trustTray(uint32_t pid);
 void runWgcTrayBridgeServer(const std::atomic_bool& quitting);
 enum class BridgeResult { Frame, Timeout, Recreate, Disconnected };
 enum class BridgeConnectStatus { Connected, Transient, Unsupported };

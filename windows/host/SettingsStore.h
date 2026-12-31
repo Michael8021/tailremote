@@ -28,6 +28,7 @@ std::string generateLocalKey();
 bool isValidLocalKey(std::string_view key);
 std::wstring defaultLocalKeyPath();
 bool writeLocalKey(std::string_view key, const std::wstring& pathOverride = {}, std::string* err = nullptr);
+bool runsAsSystem();
 std::string readLocalKey(const std::wstring& pathOverride = {});
 void removeLocalKey(std::string_view expectedKey = {}, const std::wstring& pathOverride = {});
 bool refreshLocalKeyAcl(const std::wstring& pathOverride = {}, bool onlyIfUserChanged = false);

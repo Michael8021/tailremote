@@ -171,6 +171,7 @@ add_library(host STATIC
   assist/AssistRoute.cpp
   assist/AssistRouter.cpp
   assist/AssistSocket.cpp
+  assist/AssistSystem.cpp
   assist/AssistTunnel.cpp
   assist/RouterPort.c
 )

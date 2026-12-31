@@ -9,6 +9,7 @@
 #include "SettingsStore.h"
 #include "VirtualDisplay.h"
 #include "ProtectedFs.h"
+#include "Standing.h"
 #include "WinFs.h"
 #include <algorithm>
 #include <charconv>
@@ -521,7 +522,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     rtc.startHevcProbe();
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
-        if (!test) fs::removeStaleStaging();
+        if (!test) {
+            fs::removeStaleStaging();
+            removeSessionCopy(); // Left when the power fails during an assist session.
+        }
         if (!test && !stop.stop_requested() && !quitting) refresh();
         unsigned ticks = 0;
         bool powerActive = false;

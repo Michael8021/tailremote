@@ -19,6 +19,10 @@ bool replaceExe(const std::wstring& target);
 std::wstring replaceOlderDownloads();
 // Puts this exe there, unless the one there is as new.
 bool placeStandingCopy();
+// The exe to run with system rights for one assist session: this one where only administrators can write, or else a
+// copy in a folder of its own, which removeSessionCopy() takes away again.
+std::wstring placeSessionCopy();
+void removeSessionCopy();
 // Brings the standing copy, and the service that runs it, to the version of this exe.
 void refreshStandingCopy();
 // The Run key cannot give a program administrator rights, so this is a scheduled task. The installed app

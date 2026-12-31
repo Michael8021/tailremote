@@ -8,7 +8,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +68,15 @@ async function until(check, what, ms = 25000) {
 }
 function assert(ok, what) { if (!ok) throw new Error(what); }
 const ui = (...args) => execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'panel.ps1'), ...args], { encoding: 'utf8' });
+// Into a file, not a pipe: the program that asks Windows inherits it, and reading a pipe would wait until the prompt is gone.
+const rights = (...args) => {
+  const file = join(temp, 'rights.txt');
+  const out = openSync(file, 'w');
+  try { execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'uac.ps1'), ...args], { stdio: ['ignore', out, out] }); }
+  catch (e) { throw new Error(`${e.message}\n${readFileSync(file, 'utf8')}`); }
+  finally { closeSync(out); }
+  return readFileSync(file, 'utf8');
+};
 // The Mac app says what it shows, one line for every change.
 const press = (what) => host.stdin.write(what + '\n');
 const shows = (what, ms) => until(() => host.log.trimEnd().split('\n').findLast((l) => l.startsWith('ASSIST ')).match(what), 'panel: ' + what, ms);
@@ -79,6 +88,31 @@ const pattern = (size) => { const b = Buffer.alloc(size); for (let i = 0; i < si
 
 // Files both ways, as the web client asks for them: over the direct connection when there is one,
 // otherwise through the relay, and through the relay again when the direct connection fails halfway.
+// While somebody helps, and only then, the session has the rights of the system: it can answer Windows when that asks
+// whether to allow a change, on a desktop that no other program can see or click.
+async function checkRights() {
+  const during = rights('rights');
+  console.log(during);
+  assert(/process SYSTEM .*--assist-session/.test(during), 'the session has no system rights');
+  assert(!during.includes('service '), 'the service is still there');
+  const answer = join(temp, 'allowed.txt');
+  const asked = rights('ask', answer);
+  console.log(asked);
+  assert(asked.includes('consent True') && !existsSync(answer), 'Windows did not ask');
+  await page.waitForTimeout(3000);
+  if (opt.shots) await page.screenshot({ path: join(opt.shots, 'uac.png') });
+  await page.keyboard.press('Alt+KeyY');
+  await until(() => existsSync(answer), 'Windows to be told yes', 15000);
+}
+async function checkNoRights() {
+  let left;
+  await until(() => {
+    left = rights('rights');
+    return !/SYSTEM|service |folder /.test(left) && !left.includes('TailRemote Assist\\TailRemote.exe');
+  }, 'the system rights to go', 30000).catch((e) => { throw new Error(`${e.message}, left:\n${left}`); });
+  console.log('after the end:', left);
+}
+
 async function checkFiles(direct) {
   const relayed = [];
   const detours = [];
@@ -371,6 +405,7 @@ try {
   const notice = await page.locator('#transferToastText').innerText();
   assert(!notice, `a click on the desktop brings a notice: ${notice}`);
   await page.waitForTimeout(3500);
+  if (windows && !opt.zh && !opt['find-direct']) await checkRights(); // It takes longer than the first search for a direct path.
   const pathShown = () => page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()).then((s) => s.networkPath), sessionID);
   if (opt['no-udp']) {
     await page.waitForTimeout(10000);
@@ -502,6 +537,7 @@ try {
     if (windows) { // Ready for the next session.
       ui('press', 'AssistPrimary', label.get);
       ui('press', 'AssistSecondary', label.cancel);
+      await checkNoRights();
     } else {
       press('primary');
       await macCode();

@@ -2,6 +2,7 @@
 #include "Assist.h"
 #include "AssistController.h"
 #include "AssistRoute.h"
+#include "AssistSystem.h"
 #include "Host.h"
 #include "HostInternal.h"
 #include "SettingsStore.h"
@@ -35,11 +36,11 @@ constexpr const char* kStateNames[] = {"idle", "connecting", "code", "starting",
 
 class HostRun final : public SessionHost {
 public:
-    HostRun(std::string key, std::function<void(int)> ready, std::function<void(bool)> sessions)
+    HostRun(const Endpoint& server, std::string key, std::function<void(int)> ready, std::function<void(bool)> sessions)
         : token_(settings::generateLocalKey()) {
-        thread_ = std::thread([this, key = std::move(key), ready = std::move(ready), sessions = std::move(sessions)] {
+        thread_ = std::thread([this, server, key = std::move(key), ready = std::move(ready), sessions = std::move(sessions)] {
             RoInitialize(RO_INIT_MULTITHREADED);
-            const auto route = Route::open(*endpoint(), key, token_);
+            const auto route = Route::open(server, key, token_);
             AssistOptions assist;
             assist.token = token_;
             assist.openLink = [route] { return openLink(route); };
@@ -71,6 +72,11 @@ private:
 };
 } // namespace
 
+std::unique_ptr<SessionHost> startHost(const Endpoint& server, std::string key, std::function<void(int)> ready,
+                                       std::function<void(bool)> sessions) {
+    return std::make_unique<HostRun>(server, std::move(key), std::move(ready), std::move(sessions));
+}
+
 bool configured() {
     return endpoint().has_value();
 }
@@ -81,7 +87,8 @@ Assistance::Assistance() {
     setup.server = *endpoint();
     setup.deviceName = deviceName();
     setup.startHost = [](std::string key, std::function<void(int)> ready, std::function<void(bool)> sessions) {
-        return std::make_unique<HostRun>(std::move(key), std::move(ready), std::move(sessions));
+        if (auto host = startSystemHost(*endpoint(), key, ready, sessions)) return host;
+        return startHost(*endpoint(), std::move(key), std::move(ready), std::move(sessions));
     };
     controller_ = std::make_unique<Controller>(std::move(setup));
 }

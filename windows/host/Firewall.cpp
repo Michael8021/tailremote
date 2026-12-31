@@ -345,19 +345,21 @@ bool ensureAssistRule(bool mayPrompt) {
     Bstr installedName(kUdpRuleName);
     if (!name || !installedName) return false;
     ComPtr<INetFwRule> installed;
-    if (SUCCEEDED(rules->Item(installedName, &installed)) &&
-        ruleMatches(installed.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*")) return true;
+    const bool covered = SUCCEEDED(rules->Item(installedName, &installed)) &&
+                         ruleMatches(installed.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*");
 
     ComPtr<INetFwRule> existing;
     const HRESULT hr = rules->Item(name, &existing);
     if (SUCCEEDED(hr)) {
+        if (covered && !isProcessElevated()) return true;
         if (ruleMatches(existing.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*")) return true;
         // Only retarget our own rule after a portable folder move.
         // Respect disabled rules and administrator changes.
         Bstr previous;
         if (!existing || FAILED(existing->get_ApplicationName(previous.put())) || !previous ||
-            !ruleMatches(existing.Get(), expandPath(previous), NET_FW_IP_PROTOCOL_UDP, L"*")) return false;
-    } else if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return false;
+            !ruleMatches(existing.Get(), expandPath(previous), NET_FW_IP_PROTOCOL_UDP, L"*")) return covered;
+    } else if (covered) return true;
+    else if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return false;
 
     if (!isProcessElevated()) return mayPrompt && runFirewallHelper(L"--sync-assist-firewall");
     if (existing) {

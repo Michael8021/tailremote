@@ -1,3 +1,4 @@
+#include "AssistSystem.h"
 #include "media/TimerResolution.h"
 #include "media/WgcTrayBridge.h"
 #include "cli/Cli.h"
@@ -582,6 +583,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
             if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--panel") {
                 LocalFree(wargv);
                 return tv::runPanel(instance, args ? args : L"", show);
+            }
+            if (wargc == 5 && std::wstring_view(wargv[1]) == L"--launch-service") {
+                const DWORD session = std::wcstoul(wargv[2], nullptr, 10);
+                const std::wstring rest = std::wstring(wargv[3]) + L" " + wargv[4];
+                LocalFree(wargv);
+                return tv::runLaunchService(session, rest);
+            }
+            if (wargc == 3 && std::wstring_view(wargv[1]) == L"--assist-session") {
+                const std::wstring pipe = wargv[2];
+                LocalFree(wargv);
+                return tv::assist::runSystemHost(pipe);
             }
             if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--apply-update") {
                 std::vector<std::wstring> uargs;

@@ -128,6 +128,7 @@ void dropUselessLoginEntry() {
 void clearUserData() {
     vdd::removeOwnDriver();
     fs::removeStaleStaging();
+    removeSessionCopy();
     removeFirewallRules();
     removeAssistRule();
     removeValue(run, L"TailRemote");

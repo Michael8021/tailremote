@@ -87,7 +87,7 @@ void enablePrivilege(HANDLE token, const wchar_t* name) {
     AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr);
 }
 
-HANDLE launchHostInSession(DWORD sessionId) {
+HANDLE launchHostInSession(DWORD sessionId, const std::wstring& arguments = L"--host") {
     WinHandle processToken;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &processToken.h))
         return nullptr;
@@ -102,7 +102,7 @@ HANDLE launchHostInSession(DWORD sessionId) {
         return nullptr;
 
     std::wstring dir = executableDirectory();
-    std::wstring cmd = L"\"" + fs::join(dir, L"TailRemote.exe") + L"\" --host";
+    std::wstring cmd = L"\"" + fs::join(dir, L"TailRemote.exe") + L"\" " + arguments;
     wchar_t desktop[] = L"winsta0\\default";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -773,6 +773,49 @@ ServiceStartResult ensureServiceRunning(bool allowElevation, const std::atomic_b
         return {ServiceStartStatus::Failed, "Timed out waiting for the TailRemote service to start."};
     }
     return {ServiceStartStatus::Started, ""};
+}
+
+// Windows has no other way for an administrator to start something as the system. The service only starts it, and is
+// deleted as soon as it runs, so that nothing is left even if the power fails now.
+bool launchAsSystem(const std::wstring& exe, const std::wstring& arguments) {
+    DWORD session = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !fs::isTrustedServiceExecutable(exe)) return false;
+    ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)};
+    if (!scm) return false;
+    const std::wstring name = L"TailRemoteAssist" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64());
+    const std::wstring command = L"\"" + exe + L"\" --launch-service " + std::to_wstring(session) + L" " + arguments;
+    ScHandle svc{CreateServiceW(scm, name.c_str(), L"TailRemote Assist", SERVICE_START | SERVICE_QUERY_STATUS | DELETE,
+                                SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, command.c_str(),
+                                nullptr, nullptr, nullptr, nullptr, nullptr)};
+    if (!svc) return false;
+    const bool started = StartServiceW(svc, 0, nullptr) != FALSE;
+    DeleteService(svc);
+    if (!started) return false;
+    for (int i = 0; i < 200; ++i) {
+        SERVICE_STATUS_PROCESS status{};
+        if (!queryServiceStatus(svc, status)) return false;
+        if (status.dwCurrentState == SERVICE_STOPPED) return status.dwWin32ExitCode == NO_ERROR;
+        Sleep(50);
+    }
+    return false;
+}
+
+int runLaunchService(DWORD session, const std::wstring& arguments) {
+    static DWORD target;
+    static std::wstring rest;
+    target = session;
+    rest = arguments;
+    const auto launch = [](DWORD, LPWSTR* names) {
+        gStatusHandle = RegisterServiceCtrlHandlerExW(names[0], [](DWORD, DWORD, LPVOID, LPVOID) -> DWORD { return NO_ERROR; }, nullptr);
+        if (!gStatusHandle) return;
+        reportStatus(SERVICE_START_PENDING, NO_ERROR, 5000);
+        WinHandle child{launchHostInSession(target, rest)};
+        const DWORD error = child ? NO_ERROR : (GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+        reportStatus(SERVICE_STOPPED, error);
+    };
+    wchar_t name[] = L"";
+    SERVICE_TABLE_ENTRYW table[] = {{name, launch}, {nullptr, nullptr}};
+    return StartServiceCtrlDispatcherW(table) ? 0 : 1;
 }
 
 int runService() {

@@ -111,6 +111,8 @@ bool resourceName(const GUID& id, std::wstring& out) {
     return true;
 }
 
+std::atomic<uint32_t> trustedTray{0};
+
 bool isLocalTray(HANDLE pipe, uint32_t* pidOut = nullptr) {
     if (pidOut) *pidOut = 0;
     ULONG pid{}, session{};
@@ -118,6 +120,10 @@ bool isLocalTray(HANDLE pipe, uint32_t* pidOut = nullptr) {
     if (!GetNamedPipeServerProcessId(pipe, &pid) || pid == 0 ||
         !GetNamedPipeServerSessionId(pipe, &session) ||
         !ProcessIdToSessionId(GetCurrentProcessId(), &ownSession) || session != ownSession) return false;
+    if (pid == trustedTray) {
+        if (pidOut) *pidOut = static_cast<uint32_t>(pid);
+        return true;
+    }
     ScopedHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     if (!process) return false;
     wchar_t peer[32768], own[32768];
@@ -322,6 +328,8 @@ void servePipe(HANDLE pipe, Security& security, const std::atomic_bool& quitting
     }
 }
 } // namespace
+
+void trustTray(uint32_t pid) { trustedTray = pid; }
 
 bool readTrayTextFocus(RECT bounds, std::array<uint8_t, 6>& frame) {
     auto pipe = openVerifiedTrayPipe();

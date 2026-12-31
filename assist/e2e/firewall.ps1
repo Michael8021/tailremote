@@ -156,7 +156,7 @@ try {
                 $key = Get-Item -LiteralPath $path -ErrorAction Ignore
                 if ($key) { $key.GetValueNames() | ForEach-Object { "$path $_ = $($key.GetValue($_))" } }
             }
-        ) | Sort-Object -Unique
+        ) | Where-Object { $_ -notmatch '[ \\]Mozilla$' } | Sort-Object -Unique # The Firefox of GitHub's machines wakes up on its own.
     }
     function Assert-NoTraces([string[]]$Before, [string]$What) {
         $deadline = (Get-Date).AddSeconds(40)

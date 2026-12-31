@@ -417,6 +417,8 @@ std::string readSettingsBytes(const std::wstring& primary) {
 
 } // namespace
 
+bool runsAsSystem() { return isRunningAsSystem(); }
+
 bool preserveServiceUser() {
     std::lock_guard lock(gSettingsMutex);
     const auto path = resolveSettingsPath();
