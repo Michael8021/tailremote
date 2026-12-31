@@ -26,9 +26,9 @@ const networks = {
 };
 
 const server = createServer((q, r) => {
-  const script = q.url === '/codec.js';
+  const script = /^\/[\w-]+\.js$/.test(q.url); // The page's module, and those it imports.
   r.setHeader('content-type', script ? 'text/javascript' : 'text/html');
-  r.end(script ? readFileSync(new URL('../../../web/codec.js', import.meta.url)) : '<video id=v autoplay playsinline></video>');
+  r.end(script ? readFileSync(new URL('../../../web' + q.url, import.meta.url)) : '<video id=v autoplay playsinline></video>');
 }).listen(0, '127.0.0.1');
 await new Promise((r) => server.once('listening', r));
 
