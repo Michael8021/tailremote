@@ -378,6 +378,7 @@
 - CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。
 - 测试用的浏览器不能碰真实扬声器：在 Mac 上测完后浏览器虽已退出，`coreaudiod` 仍替它们空转，8 个就占 75% CPU、11 GB 内存，还不让电脑睡眠，只能 `sudo killall coreaudiod`。`--mute-audio` 不够，它照样打开扬声器。浏览器一律用 `assist/e2e/browser.mjs` 的 `launch` 启动（带 `--disable-audio-output`），`checkSpeaker` 在播放时检查，用了就失败。
 - `deploy` 任务偶尔报“Nginx needs TCP 80 and 443”，占用者是 `outbound-proxy`：那是 GitHub 部分机器自带的代理，和代码无关，`gh run rerun <编号> --failed` 换台机器即可。
+- Mac 的 `--find-direct` 2026-12-31 失败过一次：切到直连、传完文件、刷新网页后 30 秒没有画面，网页连画面连接都没建。之后重跑 15 次（5 次占满 CPU）都正常，原因未知。再遇到时先 `sample` 主机进程，看 `/api/status` 有没有回应。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。
 
