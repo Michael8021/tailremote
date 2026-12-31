@@ -574,6 +574,11 @@ struct tailrtc_s {
     _Atomic int toward_left;
     struct in_addr toward_ip;
     uint16_t toward_ports[TAILRTC_MAX_TOWARD];
+    /* Checks that only show where the peer's NAT is counting (ice_srflx.c). Written once. */
+    _Atomic int probe_ready;
+    char probe_ufrag[9];
+    char probe_pwd[25];
+    int probed;               /* One came since the last offer. Under restart_lock. */
 
     /* A question to the STUN server (ice_srflx.c), under restart_lock. */
     _Atomic int srflx_active;
@@ -737,5 +742,7 @@ void tailrtc_toward_tick(tailrtc_t *rtc);
 void tailrtc_srflx_tick(tailrtc_t *rtc, uint64_t now_ms);
 int tailrtc_srflx_input(tailrtc_t *rtc, const uint8_t *pkt, size_t n); /* 1: the packet was the answer. */
 void tailrtc_punch_ttl(tailrtc_t *rtc, uint64_t now_ms, int begin);
+int tailrtc_probe_input(tailrtc_t *rtc, const uint8_t *pkt, size_t n,
+                        const struct sockaddr_storage *from, socklen_t from_len); /* 1: it was a probe. */
 
 #endif /* TAILRTC_INTERNAL_H */

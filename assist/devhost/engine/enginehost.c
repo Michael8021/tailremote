@@ -73,6 +73,8 @@ static void find_public_address(int timeout_ms) {
     int n = snprintf(public_lines, sizeof(public_lines), "a=candidate:99 1 udp 1694498815 %s %u typ srflx raddr 0.0.0.0 rport 0\r\n", a.ip, a.port);
     if (a.alt_port != a.port)
         snprintf(public_lines + n, sizeof(public_lines) - (size_t)n, "a=candidate:98 1 udp 1694498559 %s %u typ srflx raddr 0.0.0.0 rport 0\r\n", a.ip, a.alt_port);
+    size_t used = strlen(public_lines);
+    (void)tailrtc_probe_line(rtc, public_lines + used, sizeof(public_lines) - used);
 }
 /* AssistRouter.cpp does this in the app. */
 static void open_router_port(void) {

@@ -6,7 +6,8 @@
 #   cone: an ordinary home router    strict: gives every destination another port    noudp: drops UDP
 #   proxied: cone toward the relay, strict toward everyone else
 #   open: cone that lets in everybody, not only those who were sent something
-#   counting: like strict, but the ports follow each other    upnp: cone that opens ports when asked
+#   counting: like strict, but the ports follow each other
+#   separate: like counting, but with a count of its own for every destination    upnp: cone that opens ports when asked
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 relay=$1 devhost=$2 engine=$3 video=$4 chromium=$5
@@ -55,6 +56,18 @@ side() { # side <name> <kind> <public net prefix> <offset>
     ports=$(for p in $(seq 0 899); do printf '%d : %d, ' "$p" $((3000 + p)); done)
     printf 'table ip count {\n chain out {\n  type nat hook postrouting priority 90;\n  oifname "wan" ip protocol udp snat to %s : numgen inc mod 900 map { %s }\n }\n}\n' \
       "$address" "${ports%, }" | ip netns exec "$n-nat" nft -f -
+  fi
+  if [ "$kind" = separate ]; then
+    count() { # count <what the packet is for> <first port>
+      printf '  oifname "wan" ip protocol udp %s snat to %s : numgen inc mod 900 map { %s }\n' "$1" "$address" \
+        "$(for p in $(seq 0 899); do printf '%d : %d, ' "$p" $(($2 + p)); done | sed 's/, $//')"
+    }
+    { printf 'table ip count {\n chain out {\n  type nat hook postrouting priority 90;\n'
+      count "ip daddr $public udp dport $((13790 + $4 * 50))" 3000 # Where assist.mjs puts the STUN server.
+      count "ip daddr $public" 8000
+      count "ip daddr $other" 12000
+      count '' 30000
+      printf ' }\n}\n'; } | ip netns exec "$n-nat" nft -f -
   fi
   # shellcheck disable=SC2086
   ip netns exec "$n-nat" "$iptables" -t nat -A POSTROUTING -o wan -j MASQUERADE $random
@@ -134,6 +147,7 @@ else
   check strict upnp 'direct'
   check open strict 'direct'
   check counting cone 'direct'
+  check separate cone 'direct'
   check cone noudp 'peer-relay · UDP blocked on their network'
   check noudp cone 'peer-relay · UDP blocked on your network'
   check noudp noudp 'peer-relay · UDP blocked on your network'

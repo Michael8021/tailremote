@@ -534,6 +534,40 @@ static void run_nat_punch_scenario(void)
     tailrtc_toward_tick(rtc);
     CHECK(test_poll_read(near_sock, 1000));
     CHECK(!atomic_load(&rtc->toward_left) && socket_ttl(rtc) >= 64);
+
+    /* A probe is answered, whoever it is from, and opens the ports after its own, the farthest first. */
+    char probe[64], ufrag[9], pwd[25];
+    CHECK(tailrtc_probe_line(rtc, probe, 20) != 0);
+    CHECK(tailrtc_probe_line(rtc, probe, sizeof(probe)) == 0);
+    CHECK(sscanf(probe, "a=x-probe:%8s %24s\r\n", ufrag, pwd) == 2 && strlen(ufrag) == 8 && strlen(pwd) == 24);
+    uint8_t req[256];
+    const uint8_t tx[12] = { 1 };
+    struct sockaddr_storage raw, from;
+    socklen_t from_len = 0;
+    memset(&raw, 0, sizeof(raw));
+    ((struct sockaddr_in *)&raw)->sin_family = AF_INET;
+    ((struct sockaddr_in *)&raw)->sin_port = htons(port);
+    ((struct sockaddr_in *)&raw)->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(tailrtc_normalize_peer_addr(rtc, &raw, &from, &from_len) == 0);
+    uint8_t resp[128];
+    CHECK(tailrtc_recvfrom(near_sock, resp, sizeof(resp), 0, NULL, NULL) == 20); /* The one from above. */
+    int size = tailrtc_stun_build_binding_request("someone", "else", pwd, 1, tx, req, sizeof(req));
+    CHECK(size > 0 && !tailrtc_probe_input(rtc, req, (size_t)size, &from, from_len));
+    size = tailrtc_stun_build_binding_request(ufrag, "any", "wrong", 1, tx, req, sizeof(req));
+    CHECK(size > 0 && tailrtc_probe_input(rtc, req, (size_t)size, &from, from_len) && !atomic_load(&rtc->toward_left));
+    size = tailrtc_stun_build_binding_request(ufrag, "any", pwd, 1, tx, req, sizeof(req));
+    CHECK(size > 0 && tailrtc_probe_input(rtc, req, (size_t)size, &from, from_len));
+    int left = atomic_load(&rtc->toward_left);
+    CHECK(left == (65535 - port < 320 ? 65535 - port : 320));
+    CHECK(left == 0 || (rtc->toward_ports[0] == port + 1 && rtc->toward_ports[left - 1] == port + left));
+    CHECK(!rtc->has_remote_addr); /* It is no path for the session. */
+    CHECK(test_poll_read(near_sock, 1000));
+    CHECK(tailrtc_recvfrom(near_sock, resp, sizeof(resp), 0, NULL, NULL) > 20 && resp[0] == 1 && resp[1] == 1);
+    /* Sent again it opens nothing more, until there is another offer. */
+    atomic_store(&rtc->toward_left, 0);
+    CHECK(tailrtc_probe_input(rtc, req, (size_t)size, &from, from_len) && !atomic_load(&rtc->toward_left));
+    CHECK(tailrtc_open_toward(rtc, "v=0\r\n") == 0);
+    CHECK(tailrtc_probe_input(rtc, req, (size_t)size, &from, from_len) && atomic_load(&rtc->toward_left) == left);
     tailrtc_sock_close(near_sock);
     tailrtc_destroy(rtc);
 }

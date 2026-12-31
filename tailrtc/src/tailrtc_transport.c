@@ -728,6 +728,7 @@ static void *io_thread_main(void *arg)
                 tailrtc_pkt_kind_t kind = tailrtc_demux_packet(rx_buf, (size_t)n);
                 if (kind == TAILRTC_PKT_STUN) {
                     if (tailrtc_srflx_input(rtc, rx_buf, (size_t)n)) continue;
+                    if (tailrtc_probe_input(rtc, rx_buf, (size_t)n, &from, from_len)) continue;
                     if (handle_rx_stun(rtc, rx_buf, (size_t)n, &from, from_len)) {
                         break;
                     }

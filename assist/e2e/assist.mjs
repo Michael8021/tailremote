@@ -308,7 +308,8 @@ try {
     window.RTCPeerConnection = class extends Native {
       constructor(config) {
         const text = JSON.stringify(config);
-        config = JSON.parse(text.replace('stun:stun.cloudflare.com:3478', other));
+        // Only the servers: a certificate does not survive JSON.
+        config = { ...config, iceServers: JSON.parse(JSON.stringify(config?.iceServers ?? []).replace('stun:stun.cloudflare.com:3478', other)) };
         super(relayFirst && text.includes('turn:') ? { ...config, iceTransportPolicy: 'relay' } : config);
         if (text.includes('turn:')) window.__pcs.push(this); // Not the one that only asks for addresses.
       }
@@ -515,6 +516,7 @@ try {
   console.error('host', host?.log.slice(-6000), '\nrelay', relay?.log.slice(-1500), '\nurl', page?.url());
   // Where a session that shows nothing got stuck.
   try {
+    console.error('notes', JSON.stringify((await notes()).map(({ round, kind, result, error }) => ({ round, kind, result, error }))));
     console.error('connections', JSON.stringify(await page.evaluate(() => Promise.all((window.__pcs ?? []).map(async (pc) => {
       const all = [...(await pc.getStats()).values()];
       const of = (type) => all.filter((s) => s.type === type);

@@ -203,6 +203,14 @@ int tailrtc_gather_srflx(tailrtc_t *rtc, const char *stun_ip4, uint16_t stun_por
 int tailrtc_open_toward(tailrtc_t *rtc, const char *offer_sdp);
 
 /*
+ * For a peer whose NAT counts its ports up from a place nobody can tell in advance. Writes the line
+ * "a=x-probe:<ufrag> <password>" for the answer. A STUN check made with these, from any socket of the
+ * peer, is answered and shows which port its NAT is at; this side then opens toward the ones after it.
+ * Returns 0 on success.
+ */
+int tailrtc_probe_line(tailrtc_t *rtc, char *out, size_t out_cap);
+
+/*
  * Returns the bound local UDP port (host byte order), or 0 if invalid.
  */
 uint16_t tailrtc_local_port(const tailrtc_t *rtc);

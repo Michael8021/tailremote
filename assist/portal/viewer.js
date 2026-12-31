@@ -161,6 +161,7 @@
     setInterval(quietly(sample), 2000);
     return {
       begin: quietly(begin),
+      call: (kind) => { if (open) open.data.kind = kind; },
       send: quietly(send),
       failed: (error) => { if (open) open.data.error = error?.message === 'refused' ? 'refused' : String(error?.name); },
       leave: quietly(() => close(open?.relayed ? 'relay' : 'unconnected')),
@@ -240,6 +241,42 @@
     return near.length ? `a=x-ports:${near[0].address} ` + near.map((s) => `${s.port + 1}-${Math.min(s.port + span, 65535)}`).join() + '\r\n' : '';
   }
 
+  // Often the count is another one for every destination. Then the ports seen elsewhere say nothing
+  // about the other computer's, and it has to be found out: that side opens every 126th port, and many
+  // short-lived connections from here take the next ones in a row, so that one of them fits. The other
+  // side sees which, and opens the ports after it for the picture's connection.
+  // All of it at once: a probe that comes to a closed port spoils it on the other side for half a minute.
+  const sweep = { first: 1024, step: 126, ports: 512, connections: 144, tries: 3, again: 45000 };
+  let swept = { tries: 0, at: 0 };
+  const sweepPorts = Array.from({ length: sweep.ports }, (_, i) => sweep.first + i * sweep.step).join();
+  let certificate;
+  async function probe(answer) {
+    const [, ufrag, pwd] = answer.match(/^a=x-probe:(\w+) (\w+)/m);
+    const [, address, port] = answer.match(/^a=candidate:(?:\S+ ){4}(\S+) (\d+) typ srflx/m);
+    const sdp = ['v=0', 'o=- 1 1 IN IP4 0.0.0.0', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+      'c=IN IP4 0.0.0.0', 'a=mid:0', 'a=ice-ufrag:' + ufrag, 'a=ice-pwd:' + pwd, 'a=fingerprint:sha-256 ' + Array(32).fill('00').join(':'),
+      'a=setup:active', 'a=sctp-port:5000', `a=candidate:1 1 udp 2113937151 ${address} ${port} typ host`, 'a=end-of-candidates', ''].join('\r\n');
+    certificate ??= await Native.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
+    const all = [];
+    let timer;
+    try {
+      return await new Promise((resolve) => {
+        timer = setTimeout(resolve, 2500, false);
+        for (let i = 0; i < sweep.connections; i++) {
+          const pc = new Native({ iceServers: [], certificates: [certificate] });
+          all.push(pc);
+          pc.createDataChannel('');
+          pc.addEventListener('iceconnectionstatechange', () => { if (/^(connected|completed)$/.test(pc.iceConnectionState)) resolve(true); });
+          pc.setLocalDescription().then(() => pc.setRemoteDescription({ type: 'answer', sdp })).catch(() => {});
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+      for (const pc of all) pc.close();
+    }
+  }
+  const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     // This page is for one computer. Without this it would reconnect to the next one the helper opens.
@@ -252,8 +289,9 @@
     if (input === '/api/offer') {
       const pc = latest;
       asked = { pc, at: Date.now() };
-      const { sessionID, iceRestart, files } = await response.clone().json();
-      session = iceRestart ? { pc, id: sessionID } : null;
+      const { sessionID, iceRestart, files, sdp } = await response.clone().json();
+      // The browser drops the lines it does not know from its own copy of the answer.
+      session = iceRestart ? { pc, id: sessionID, probes: !!sdp?.includes('a=x-probe:') } : null;
       trace.begin(pc, 'first');
       window.__trFiles?.use(files ? pc : null, async () => await isRelayed(pc) === false);
       return response;
@@ -269,9 +307,27 @@
   // A session that had to start on the relay, say behind a proxy or on another network, keeps
   // looking for a direct path: an ICE restart without the relay. The picture stays on the relay
   // until a direct path works, and nothing changes if none does.
-  async function findDirect({ pc, id }) {
+  async function findDirect({ pc, id, probes }) {
     if (await isRelayed(pc) !== true || pc.signalingState !== 'stable') return;
     await trace.begin(pc, 'search');
+    // The first search goes by the ports seen elsewhere, which is quicker when there is one count for all.
+    const able = probes && swept.tries < sweep.tries && Date.now() - swept.at > sweep.again && publicPorts(pc.currentRemoteDescription) === 1;
+    const sweeping = able && lastPorts.size > 0;
+    const { counted, answer } = await restart(pc, id, sweeping);
+    if (able && !sweeping && counted) lastSearch -= 10000;
+    if (!sweeping || !counted || !answer.includes('a=x-probe:') || publicPorts({ sdp: answer }) !== 1) return;
+    trace.call('sweep');
+    swept = { tries: swept.tries + 1, at: Date.now() };
+    await pause(1000); // Until the ports are open.
+    if (await isRelayed(pc) === false) return;
+    if (!await probe(answer)) return;
+    trace.call('sweep-hit');
+    await pause(500);
+    if (await isRelayed(pc) !== false && pc.signalingState === 'stable') await restart(pc, id);
+  }
+
+  // sweeping: true opens ports all over the range, false the ones that may come next, undefined none.
+  async function restart(pc, id, sweeping) {
     const before = await givenPorts(pc);
     if (!lastPorts.size) lastPorts = new Map(before.map((s) => [s.url, s.port]));
     pc.setConfiguration(configuration(ofScheme('stun:')));
@@ -280,14 +336,18 @@
     await Native.prototype.setLocalDescription.call(pc, offer);
     try {
       await addresses;
-      const ports = nextPorts(await givenPorts(pc, new Set(before.map((s) => s.id))));
+      const given = await givenPorts(pc, new Set(before.map((s) => s.id)));
+      const next = nextPorts(given);
+      const ports = sweeping === undefined || !next ? '' : sweeping ? `a=x-ports:${given[0].address} ${sweepPorts}\r\n` : next;
       const response = await nativeFetch('/api/sessions/' + encodeURIComponent(id) + '/audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sdp: pc.localDescription.sdp + ports }),
       });
       if (!response.ok) throw new Error('refused');
-      await pc.setRemoteDescription({ type: 'answer', sdp: (await response.json()).sdp });
+      const answer = (await response.json()).sdp;
+      await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+      return { counted: next !== '', answer };
     } catch (error) {
       if (pc.signalingState === 'have-local-offer') await Native.prototype.setLocalDescription.call(pc, { type: 'rollback' });
       throw error;
@@ -311,7 +371,10 @@
   if (Native) {
     setInterval(search, 1000, 15000);
     document.addEventListener('visibilitychange', () => search(5000));
-    window.addEventListener('online', () => search(5000));
+    window.addEventListener('online', () => {
+      swept = { tries: 0, at: 0 }; // Maybe another network.
+      search(5000);
+    });
   }
 
   // Closing the last page ends the session at once instead of leaving the other computer open.

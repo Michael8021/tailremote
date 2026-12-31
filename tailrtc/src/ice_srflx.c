@@ -5,6 +5,7 @@
  */
 #include "tailrtc_internal.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
@@ -82,12 +83,99 @@ void tailrtc_toward_tick(tailrtc_t *rtc)
     tailrtc_mutex_unlock(&rtc->restart_lock);
 }
 
+int tailrtc_probe_line(tailrtc_t *rtc, char *out, size_t out_cap)
+{
+    static const char hex[] = "0123456789abcdef";
+    if (!rtc || !out) return -1;
+    int ready = 1;
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    if (!atomic_load_explicit(&rtc->probe_ready, memory_order_relaxed)) {
+        uint8_t raw[32];
+        ready = tailrtc_random_bytes(raw, sizeof(raw)) == 0;
+        for (size_t i = 0; i < 8; i++) rtc->probe_ufrag[i] = hex[raw[i] & 15];
+        for (size_t i = 0; i < 24; i++) rtc->probe_pwd[i] = hex[raw[8 + i] & 15];
+        if (ready) atomic_store_explicit(&rtc->probe_ready, 1, memory_order_release);
+    }
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    if (!ready) return -1;
+    int n = snprintf(out, out_cap, "a=x-probe:%s %s\r\n", rtc->probe_ufrag, rtc->probe_pwd);
+    return n > 0 && (size_t)n < out_cap ? 0 : -1;
+}
+
+/*
+ * The peer's next connection comes from a port after the probe's. The first ones after it belong to
+ * other probes, which came here before anything was open for them. Many routers then move us to another
+ * port when we send there, and keep to that one for whatever is opened later. So start at the far end:
+ * the ports that matter are open before the first spoiled one.
+ */
+#define PROBE_AHEAD 320
+static void open_after(tailrtc_t *rtc, const struct sockaddr_storage *from)
+{
+    struct in_addr ip;
+    uint16_t port;
+    if (from->ss_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)from;
+        ip = sin->sin_addr;
+        port = ntohs(sin->sin_port);
+    } else {
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)from;
+        if (from->ss_family != AF_INET6 || !IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) return;
+        memcpy(&ip, (const uint8_t *)&sin6->sin6_addr + 12, sizeof(ip));
+        port = ntohs(sin6->sin6_port);
+    }
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    if (!rtc->probed) { /* Several get through, and each is sent more than once. */
+        int count = 65535 - port < PROBE_AHEAD ? 65535 - port : PROBE_AHEAD;
+        /* The last one listed goes first. */
+        for (int i = 0; i < count; i++) rtc->toward_ports[i] = (uint16_t)(port + 1 + i);
+        rtc->toward_ip = ip;
+        rtc->probed = 1;
+        atomic_store_explicit(&rtc->toward_left, count, memory_order_release);
+    }
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+}
+
+int tailrtc_probe_input(tailrtc_t *rtc, const uint8_t *pkt, size_t n,
+                        const struct sockaddr_storage *from, socklen_t from_len)
+{
+    if (!atomic_load_explicit(&rtc->probe_ready, memory_order_acquire) || n < 20u || tailrtc_rd_be16(pkt) != 0x0001u) {
+        return 0;
+    }
+    /* The user name is "<ours>:<theirs>", and theirs may be anything. */
+    char theirs[257] = "";
+    for (size_t off = 20u; off + 4u <= n;) {
+        const size_t len = tailrtc_rd_be16(pkt + off + 2u);
+        const uint8_t *val = pkt + off + 4u;
+        if (len > n - off - 4u) return 0;
+        if (tailrtc_rd_be16(pkt + off) == 0x0006u) {
+            if (len <= 9u || len - 9u >= sizeof(theirs) || memcmp(val, rtc->probe_ufrag, 8) != 0 || val[8] != ':') return 0;
+            memcpy(theirs, val + 9, len - 9u);
+            break;
+        }
+        off += 4u + ((len + 3u) & ~(size_t)3u);
+    }
+    if (!theirs[0]) return 0;
+    uint8_t resp[128];
+    int is_request = 0;
+    int size = tailrtc_stun_handle_packet(pkt, n, (const struct sockaddr *)from, rtc->probe_ufrag, rtc->probe_pwd,
+                                          theirs, NULL, NULL, 0, resp, sizeof(resp),
+                                          &is_request, NULL, NULL, NULL, NULL);
+    if (size <= 0 || !is_request) return 1;
+    open_after(rtc, from);
+    (void)tailrtc_sendto(rtc->sock, resp, (size_t)size, 0, (const struct sockaddr *)from, from_len);
+    return 1;
+}
+
 int tailrtc_open_toward(tailrtc_t *rtc, const char *offer_sdp)
 {
     const char *p = offer_sdp ? strstr(offer_sdp, "a=x-ports:") : NULL;
     char ip[16];
     struct in_addr addr;
-    if (!rtc || !p) return 0;
+    if (!rtc) return 0;
+    tailrtc_mutex_lock(&rtc->restart_lock);
+    rtc->probed = 0;
+    tailrtc_mutex_unlock(&rtc->restart_lock);
+    if (!p) return 0;
     p += 10;
     size_t n = strcspn(p, " \r\n");
     if (n >= sizeof(ip) || p[n] != ' ') return 0;

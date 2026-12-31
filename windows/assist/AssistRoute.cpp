@@ -56,6 +56,8 @@ private:
             return start + std::string(found.ip) + " " + std::to_string(port) + " typ srflx raddr 0.0.0.0 rport 0\r\n";
         };
         publicCandidates_ = line("a=candidate:99 1 udp 1694498815 ", found.port);
+        char probe[64];
+        if (tailrtc_probe_line(rtc, probe, sizeof(probe)) == 0) publicCandidates_ += probe;
         if (!publicPort_) {
             publicPort_ = std::make_unique<RouterPort>(route_->router, tailrtc_local_port(rtc), found.ip, found.port);
         }
