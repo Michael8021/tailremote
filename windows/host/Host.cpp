@@ -240,8 +240,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         syncMdns();
     };
-    state.available = [test, fixtureWindow, testOutput, options] {
-        if (options && !fixtureWindow && !testOutput) {
+    state.available = [test, fixtureWindow, testOutput, options, assist] {
+        if (options && !assist && !fixtureWindow && !testOutput) { // An assist session shows the real screens.
             Display d{};
             d.id = "fixture";
             d.bounds = {0, 0, 640, 480};

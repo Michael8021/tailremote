@@ -510,6 +510,15 @@ try {
   // Addresses of any other track are never used, but the host would try them.
   assert(!offer.split('\nm=').slice(2).some((track) => track.includes('a=candidate:')), 'offer carries addresses of unused transports');
   if (opt['relay-only']) assert(stats.local === 'relay', 'media bypassed TURN');
+  if (windows) {
+    // The picture alone proves nothing: upstream's stand-in for tests, 640x480, was once taken for the desktop.
+    const real = execFileSync('powershell', ['-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; "$($b.Width)x$($b.Height)"'], { encoding: 'utf8' }).trim();
+    const { displays } = await page.evaluate(() => fetch('/api/status').then((r) => r.json()));
+    const told = displays.map((d) => `${d.pixelWidth}x${d.pixelHeight}`);
+    console.log(JSON.stringify({ real, told }));
+    assert(told.includes(real), `the screen is ${real}, the viewer was told ${told}`);
+    assert(Math.abs(stats.width / stats.height - real.split('x')[0] / real.split('x')[1]) < 0.02, `the picture is ${stats.width}x${stats.height} of a screen of ${real}`);
+  }
   const shown = await page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()), sessionID);
   assert(shown.networkPath.startsWith([stats.local, stats.remote].includes('relay') ? 'peer-relay' : 'direct'), 'wrong connection path shown');
   checkSpeaker();
