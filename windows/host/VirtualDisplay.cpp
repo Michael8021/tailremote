@@ -115,24 +115,31 @@ std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
 
 bool applyModeToDevice(const std::wstring& deviceName, int targetW, int targetH, DWORD preferredHz = 0);
 
-// A screen of the PC itself or of another driver. What Windows makes up when there is none has no monitor, is 640x480,
-// or is the "default monitor" of its own basic driver.
-bool hasOtherScreen() {
+// What Windows makes up when there is no screen: it has no monitor, is 640x480, or is the "default monitor" of its own
+// basic driver.
+bool isPlaceholder(const DISPLAY_DEVICEW& screen) {
+    DISPLAY_DEVICEW monitor{};
+    monitor.cb = sizeof(monitor);
+    if (!EnumDisplayDevicesW(screen.DeviceName, 0, &monitor, EDD_GET_DEVICE_INTERFACE_NAME) || !monitor.DeviceID[0] ||
+        (_wcsicmp(screen.DeviceID, L"ROOT\\BasicDisplay") == 0 && wcsstr(monitor.DeviceID, L"#Default_Monitor#"))) return true;
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    return !EnumDisplaySettingsExW(screen.DeviceName, ENUM_CURRENT_SETTINGS, &mode, 0) ||
+           (mode.dmPelsWidth <= 640 && mode.dmPelsHeight <= 480);
+}
+
+// The screens in use next to the virtual display: the made-up ones, or those of the PC itself and of other drivers.
+std::vector<std::wstring> otherScreens(bool placeholders) {
+    std::vector<std::wstring> found;
     DISPLAY_DEVICEW dd{};
     dd.cb = sizeof(dd);
-    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
-        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || isVirtualOutput(dd.DeviceName)) continue;
-        DISPLAY_DEVICEW monitor{};
-        monitor.cb = sizeof(monitor);
-        DEVMODEW mode{};
-        mode.dmSize = sizeof(mode);
-        if (!EnumDisplayDevicesW(dd.DeviceName, 0, &monitor, EDD_GET_DEVICE_INTERFACE_NAME) || !monitor.DeviceID[0] ||
-            (_wcsicmp(dd.DeviceID, L"ROOT\\BasicDisplay") == 0 && wcsstr(monitor.DeviceID, L"#Default_Monitor#"))) continue;
-        if (EnumDisplaySettingsExW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &mode, 0) &&
-            (mode.dmPelsWidth > 640 || mode.dmPelsHeight > 480)) return true;
-    }
-    return false;
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i)
+        if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) && !isVirtualOutput(dd.DeviceName) &&
+            isPlaceholder(dd) == placeholders) found.emplace_back(dd.DeviceName);
+    return found;
 }
+
+bool hasOtherScreen() { return !otherScreens(false).empty(); }
 
 DWORD currentDisplayFrequency(const std::wstring& deviceName) {
     if (deviceName.empty()) return 0;
@@ -346,8 +353,9 @@ bool applyModeToDevice(const std::wstring& deviceName, int targetW, int targetH,
         return true;
     }
     best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
+    // Remembered, or Windows returns to the size before at the next change of any screen.
     return ChangeDisplaySettingsExW(deviceName.c_str(), &best, nullptr, CDS_TEST, nullptr) == DISP_CHANGE_SUCCESSFUL &&
-           ChangeDisplaySettingsExW(deviceName.c_str(), &best, nullptr, 0, nullptr) == DISP_CHANGE_SUCCESSFUL;
+           ChangeDisplaySettingsExW(deviceName.c_str(), &best, nullptr, CDS_UPDATEREGISTRY, nullptr) == DISP_CHANGE_SUCCESSFUL;
 }
 
 bool isDevNodeEnabled(DEVINST devInst) {
@@ -677,7 +685,9 @@ static bool createVirtualDisplay(int width, int height, bool hiDPI, std::string&
 }
 
 bool setVirtualDisplay(int width, int height, bool hiDPI, std::string& error) {
-    return onInputDesktop([&] { return createVirtualDisplay(width, height, hiDPI, error); });
+    const bool ok = onInputDesktop([&] { return createVirtualDisplay(width, height, hiDPI, error); });
+    if (ok) leadDesktop(); // A new size may restart the driver, and the placeholder fills in meanwhile.
+    return ok;
 }
 
 bool needsDisplay() {
@@ -685,49 +695,7 @@ bool needsDisplay() {
            isProcessElevated() && queryDriverState() != DriverState::Disabled;
 }
 
-void leadDesktop() {
-    onInputDesktop([] {
-        const auto own = findVirtualDisplayDeviceName();
-        DEVMODEW mode{};
-        mode.dmSize = sizeof(mode);
-        if (own.empty() || hasOtherScreen() || !EnumDisplaySettingsExW(own.c_str(), ENUM_CURRENT_SETTINGS, &mode, 0) ||
-            (!mode.dmPosition.x && !mode.dmPosition.y)) return false;
-        LONG right = static_cast<LONG>(mode.dmPelsWidth);
-        const auto place = [](const wchar_t* name, LONG x, DWORD flags) {
-            DEVMODEW moved{};
-            moved.dmSize = sizeof(moved);
-            moved.dmFields = DM_POSITION;
-            moved.dmPosition.x = x;
-            ChangeDisplaySettingsExW(name, &moved, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET | flags, nullptr);
-        };
-        place(own.c_str(), 0, CDS_SET_PRIMARY);
-        DISPLAY_DEVICEW dd{};
-        dd.cb = sizeof(dd);
-        for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
-            DEVMODEW other{};
-            other.dmSize = sizeof(other);
-            if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || own == dd.DeviceName ||
-                !EnumDisplaySettingsExW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &other, 0)) continue;
-            place(dd.DeviceName, right, 0);
-            right += static_cast<LONG>(other.dmPelsWidth);
-        }
-        return ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr) == DISP_CHANGE_SUCCESSFUL;
-    });
-}
-
-bool isAutomatic() { return ownFlag(kAutomatic); }
-
-void setAutomatic(bool automatic) {
-    const DWORD value = 1;
-    if (automatic) RegSetKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kAutomatic, REG_DWORD, &value, sizeof(value));
-    else RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kAutomatic);
-}
-
-bool isSpare() {
-    return isAutomatic() && !findVirtualDisplayDeviceName().empty() && hasOtherScreen();
-}
-
-bool detachViaDisplayConfig(const std::vector<std::wstring>& virtualDevices) {
+bool detachViaDisplayConfig(const std::vector<std::wstring>& devices, bool remember) {
     UINT32 pathCount = 0, modeCount = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS || pathCount == 0)
         return false;
@@ -746,7 +714,7 @@ bool detachViaDisplayConfig(const std::vector<std::wstring>& virtualDevices) {
         srcName.header.adapterId = path.sourceInfo.adapterId;
         srcName.header.id = path.sourceInfo.id;
         if (DisplayConfigGetDeviceInfo(&srcName.header) != ERROR_SUCCESS) continue;
-        for (const auto& dev : virtualDevices) {
+        for (const auto& dev : devices) {
             if (_wcsicmp(srcName.viewGdiDeviceName, dev.c_str()) == 0) {
                 path.flags &= ~DISPLAYCONFIG_PATH_ACTIVE;
                 modified = true;
@@ -757,7 +725,70 @@ bool detachViaDisplayConfig(const std::vector<std::wstring>& virtualDevices) {
     if (!modified) return false;
     return SetDisplayConfig(static_cast<UINT32>(paths.size()), paths.data(),
                             static_cast<UINT32>(modes.size()), modes.data(),
-                            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) == ERROR_SUCCESS;
+                            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | (remember ? SDC_SAVE_TO_DATABASE : 0)) == ERROR_SUCCESS;
+}
+
+std::optional<RECT> screenBounds(const std::string& id) {
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    const std::wstring name = L"\\\\.\\" + std::wstring(id.begin(), id.end());
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (name != dd.DeviceName) continue;
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) ||
+            !EnumDisplaySettingsExW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &mode, 0)) break;
+        return RECT{mode.dmPosition.x, mode.dmPosition.y, mode.dmPosition.x + static_cast<LONG>(mode.dmPelsWidth),
+                    mode.dmPosition.y + static_cast<LONG>(mode.dmPelsHeight)};
+    }
+    return std::nullopt;
+}
+
+bool hasPlaceholder() {
+    return !findVirtualDisplayDeviceName().empty() && !hasOtherScreen() && !otherScreens(true).empty();
+}
+
+void leadDesktop() {
+    onInputDesktop([] {
+        const auto own = findVirtualDisplayDeviceName();
+        const auto placeholders = otherScreens(true);
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (own.empty() || hasOtherScreen() || placeholders.empty() ||
+            !EnumDisplaySettingsExW(own.c_str(), ENUM_CURRENT_SETTINGS, &mode, 0)) return false;
+        if (mode.dmPosition.x || mode.dmPosition.y) {
+            LONG right = static_cast<LONG>(mode.dmPelsWidth);
+            // With the size it has now, or Windows would go back to the one it remembers.
+            const auto place = [](const wchar_t* name, DEVMODEW moved, LONG x, DWORD flags) {
+                moved.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
+                moved.dmPosition = {x, 0};
+                ChangeDisplaySettingsExW(name, &moved, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET | flags, nullptr);
+            };
+            place(own.c_str(), mode, 0, CDS_SET_PRIMARY);
+            for (const auto& name : placeholders) {
+                DEVMODEW other{};
+                other.dmSize = sizeof(other);
+                if (!EnumDisplaySettingsExW(name.c_str(), ENUM_CURRENT_SETTINGS, &other, 0)) continue;
+                place(name.c_str(), other, right, 0);
+                right += static_cast<LONG>(other.dmPelsWidth);
+            }
+            ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
+        }
+        // Not remembered, so that whatever is connected later comes up as usual.
+        return detachViaDisplayConfig(placeholders, false);
+    });
+}
+
+bool isAutomatic() { return ownFlag(kAutomatic); }
+
+void setAutomatic(bool automatic) {
+    const DWORD value = 1;
+    if (automatic) RegSetKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kAutomatic, REG_DWORD, &value, sizeof(value));
+    else RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, kOwnKey, kAutomatic);
+}
+
+bool isSpare() {
+    return isAutomatic() && !findVirtualDisplayDeviceName().empty() && hasOtherScreen();
 }
 
 static bool detachVirtualDisplay(std::string& error) {
@@ -784,7 +815,7 @@ static bool detachVirtualDisplay(std::string& error) {
         return false;
     }
 
-    if (!detachViaDisplayConfig(virtualDevices)) {
+    if (!detachViaDisplayConfig(virtualDevices, true)) {
         for (const auto& devName : virtualDevices) {
             DEVMODEW dm{};
             dm.dmSize = sizeof(dm);

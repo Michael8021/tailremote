@@ -2,6 +2,7 @@
 #include "mdns/DirectMdns.h"
 #include "SettingsStore.h"
 #include "WinFs.h"
+#include <thread>
 #include <winsock2.h>
 #include <windns.h>
 #include <aclapi.h>
@@ -83,6 +84,16 @@ int main() {
         CHECK(settings::readLocalKey(keyPath) == keyA);
         CHECK(settings::writeLocalKey(keyB, keyPath));
         CHECK(settings::readLocalKey(keyPath) == keyB);
+
+        // Somebody reading the file, as a window that opens just then, only delays it.
+        HANDLE reader = CreateFileW(keyPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(reader != INVALID_HANDLE_VALUE);
+        std::thread closing([reader] { Sleep(300); CloseHandle(reader); });
+        const bool replaced = settings::writeLocalKey(keyA, keyPath);
+        closing.join();
+        CHECK(replaced);
+        CHECK(settings::readLocalKey(keyPath) == keyA);
+        CHECK(settings::writeLocalKey(keyB, keyPath));
 
         auto applyTestSddl = [](const std::wstring& target, const wchar_t* sddl) -> bool {
             PSECURITY_DESCRIPTOR sd = nullptr;

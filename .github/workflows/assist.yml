@@ -225,7 +225,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ['', --relay-only, --find-direct, --no-udp, --zh]
+        mode: ['', --relay-only, --find-direct, --no-udp, --zh, screens]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -250,6 +250,7 @@ jobs:
           # Alone in a folder and renamed by the browser, as people will run it.
           if [ "$MODE" = --zh ]; then mv "$kit/zh.exe" "$kit/single/TailRemote (1).exe"; mv "$kit/Web" "$kit/single/"; else mv "$kit/en.exe" "$kit/single/TailRemote (1).exe"; fi
           kit=$(cygpath -m "$kit")
+          if [ "$MODE" = screens ]; then exec node assist/e2e/screens.mjs "$kit/single/TailRemote (1).exe"; fi
           node assist/e2e/assist.mjs --relay "$kit/relay.exe" --host "$kit/single/TailRemote (1).exe" --channel msedge --shots shots $MODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

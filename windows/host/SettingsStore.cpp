@@ -244,6 +244,33 @@ bool verifyHandleSecurity(HANDLE handle, const std::vector<BYTE>& authorizedUser
     return true;
 }
 
+bool hasSecurity(HANDLE handle, PACL wanted, PSID wantedOwner) {
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &owner, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS || !sd) return false;
+    struct SdGuard { PSECURITY_DESCRIPTOR p; ~SdGuard() { LocalFree(p); } } guard{sd};
+    if (!dacl || dacl->AceCount != wanted->AceCount || (wantedOwner && (!owner || !EqualSid(owner, wantedOwner)))) return false;
+    for (DWORD i = 0; i < dacl->AceCount; ++i) {
+        void *a = nullptr, *b = nullptr;
+        if (!GetAce(dacl, i, &a) || !GetAce(wanted, i, &b)) return false;
+        const WORD size = static_cast<ACE_HEADER*>(a)->AceSize;
+        if (size != static_cast<ACE_HEADER*>(b)->AceSize || memcmp(a, b, size) != 0) return false;
+    }
+    return true;
+}
+
+// Another process may be busy with the same file for a moment: the window, the host or a virus scanner.
+template<class F> bool patiently(F&& work) {
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    while (!work()) {
+        if (GetTickCount64() >= deadline) return false;
+        Sleep(20);
+    }
+    return true;
+}
+
 bool securePathHandle(const std::wstring& path, bool isDirectory, bool checkRead = false,
                       const std::vector<BYTE>* userOverride = nullptr) {
     if (path.empty()) return false;
@@ -300,6 +327,10 @@ bool securePathHandle(const std::wstring& path, bool isDirectory, bool checkRead
         adminsGuard.s = adminsSid;
         secInfo |= OWNER_SECURITY_INFORMATION;
     }
+
+    // The window and the host both come here all the time. Writing what is there already would only get in each other's
+    // way: Windows passes a folder's rights on to its files, over what somebody else has just set there.
+    if (hasSecurity(h, dacl, adminsSid) && verifyHandleSecurity(h, userSidBytes, checkRead)) return true;
 
     if (SetSecurityInfo(h, SE_FILE_OBJECT, secInfo, elevated ? adminsSid : nullptr, nullptr, dacl, nullptr) != ERROR_SUCCESS) {
         return false;
@@ -505,9 +536,15 @@ bool writeAtomicNoReparse(const std::wstring& path, std::string_view payload, co
         if (err) *err = std::string("Invalid ") + label + " path";
         return false;
     }
-    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    // Windows refuses while somebody has the file open.
+    DWORD error = 0;
+    if (!patiently([&] {
+            if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+            error = GetLastError();
+            return false;
+        })) {
         fs::removePath(tmp);
-        if (err) *err = std::string("Could not replace ") + label;
+        if (err) *err = std::string("Could not replace ") + label + " (" + std::to_string(error) + ")";
         return false;
     }
     return true;
@@ -525,7 +562,7 @@ bool update(const std::function<void(MutJsonVal)>& mutate, std::string* err) {
         if (err) *err = "Invalid settings path";
         return false;
     }
-    if (!createPrivateDirectory(parent) || !ensurePrivateMachineDirAcl(parent, path)) {
+    if (!patiently([&] { return createPrivateDirectory(parent) && ensurePrivateMachineDirAcl(parent, path); })) {
         if (err) *err = "Could not secure settings directory";
         return false;
     }
@@ -536,7 +573,7 @@ bool update(const std::function<void(MutJsonVal)>& mutate, std::string* err) {
     if (!writeAtomicNoReparse(path, payload, "settings file", err)) {
         return false;
     }
-    if (!securePathHandle(path, false)) {
+    if (!patiently([&] { return securePathHandle(path, false); })) {
         if (err) *err = "Could not secure settings file";
         return false;
     }
@@ -591,7 +628,7 @@ bool writeLocalKey(std::string_view key, const std::wstring& pathOverride, std::
         return false;
     }
     if (useDefaultDir) {
-        if (!createPrivateDirectory(parent) || !ensurePrivateMachineDirAcl(parent, path, true)) {
+        if (!patiently([&] { return createPrivateDirectory(parent) && ensurePrivateMachineDirAcl(parent, path, true); })) {
             if (err) *err = "Could not secure local key directory";
             return false;
         }
@@ -609,7 +646,7 @@ bool writeLocalKey(std::string_view key, const std::wstring& pathOverride, std::
     if (!writeAtomicNoReparse(path, payload, "local key file", err)) {
         return false;
     }
-    if (useDefaultDir && !securePathHandle(path, false, true)) {
+    if (useDefaultDir && !patiently([&] { return securePathHandle(path, false, true); })) {
         if (err) *err = "Could not secure local key file";
         return false;
     }

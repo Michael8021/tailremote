@@ -60,6 +60,8 @@ struct HostState {
 
     explicit HostState(std::wstring transferDir = {}) : transfer(std::move(transferDir)) {}
 };
+// Whether a viewer should add a virtual display, as there is no screen.
+bool missesScreen(const HostState& state);
 struct PeerNetworkInfo {
     std::string peerId;
     std::string networkPath;

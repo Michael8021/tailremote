@@ -758,7 +758,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     finishClosingPanelForQuit();
     if (updatePoller.joinable()) updatePoller.join();
     if (bridge.joinable()) bridge.join();
-    if (host.joinable()) host.join();
+    if (host.joinable()) {
+        // A message about why it could not start must not keep the app from quitting.
+        while (WaitForSingleObject(host.native_handle(), 200) == WAIT_TIMEOUT) {
+            EnumThreadWindows(GetThreadId(host.native_handle()), [](HWND box, LPARAM) -> BOOL {
+                wchar_t name[16]{};
+                if (GetClassNameW(box, name, ARRAYSIZE(name)) && wcscmp(name, L"#32770") == 0) PostMessageW(box, WM_CLOSE, 0, 0);
+                return TRUE;
+            }, 0);
+        }
+        host.join();
+    }
     {
         std::lock_guard lock(panelLaunchMutex);
         for (auto& entry : launchedPanels) {

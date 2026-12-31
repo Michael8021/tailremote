@@ -310,13 +310,19 @@
 - **没有屏幕时自动建虚拟屏**（用户决定：按需，不随安装装驱动）。显示器一关，Windows 只剩 640×480 的假屏幕，由 CPU 画。
   - `/api/status` 的 `headless` 由 `vdd::needsDisplay()` 算；网页看到它就 `POST /api/displays` 带 `auto:true`。失败后 10 分钟内不再试，照旧显示假屏幕。协助会话永远不建，不往对方电脑装驱动。
   - 别家的虚拟屏（UU远程的 `GameViewer`）也算屏幕，有它就不建，也不改它的设置。判断看显示器标识，不要按厂商名字排除。假屏幕有三种样子：没有显示器标识；640×480；`ROOT\BasicDisplay` 加 `Default_Monitor`，这种是 1024×768，光看尺寸会漏。没装显卡驱动又读不到显示器信息的真屏幕和第三种分不开，会多出一块，在面板里移除即可。
-  - 自动建的在 `HKLM\SOFTWARE\TailRemote\AutomaticVirtualDisplay` 记一笔。没人在看、又有了别的屏幕，10 秒内撤掉；仍然没有别的屏幕就留着，Windows 不许撤掉唯一的屏幕。用户自己点的不撤。
+  - 自动建的在 `HKLM\SOFTWARE\TailRemote\AutomaticVirtualDisplay` 记一笔。有了别的屏幕，10 秒内撤掉，有人在看也撤，否则打开显示器的人看不到自己的桌面；看的人会自动跟过去。仍然没有别的屏幕就留着，Windows 不许撤掉唯一的屏幕。用户自己点的不撤。
+  - 占位的假屏幕不一定自己消失，鼠标和窗口会跑到看不见的地方，所以建好后把它关掉（`leadDesktop`，不写进 Windows 的记录，以后接上的屏幕照常出现）。重启驱动、重启电脑后它会回来，维护循环再关一次，最多试三次。
+  - 正在看的屏幕没了、被假屏幕顶替、位置或大小变了，host 每秒检查一次，发 `display-configuration-changed`，网页换到别的屏幕或新建一块。画面和鼠标坐标都靠它，以前会卡在旧屏幕上。网页连接时收到 404 会重新读一次屏幕列表。
+  - 虚拟屏改分辨率要带 `CDS_UPDATEREGISTRY`：只临时生效的话，下一次任何屏幕变化，Windows 都会退回旧值。改分辨率可能重启驱动，它会换编号（`DISPLAY3` 变 `DISPLAY4`），不能按旧编号找。
+  - 以上由 `assist/e2e/screens.mjs` 用真实浏览器守着：看着的时候停用显卡、改大小、恢复，再空着来一遍。云端没有显卡，画面会等比缩小，只能比宽高比。
   - 改屏幕要在当前输入桌面上做，锁屏时是另一个桌面，所以 `VirtualDisplay.cpp` 里都包在 `onInputDesktop` 中。
   - 驱动的发布者不在 Windows 信任名单里，安装时会弹“是否信任此发布者”并一直等，没有屏幕就卡死（`CM_Add_Driver_Package`）。所以由 host 自己装时，先核对固定的 SHA-256 和签名，再把这一个发布者临时加进 `TrustedPublisher`，装完就移除；加之前在 `HKLM\SOFTWARE\TailRemote` 记下指纹，中途断电由卸载补删。主界面上手动装的仍由 Windows 问。
   - Mac 不用装驱动，同一个 `auto` 只在内存里建，最后一个人断开就撤，不写进设置。
   - CI 在 `firewall.ps1` 里停用显卡来模拟没有屏幕。
 
 - 安装程序会先结束正在更新的旧程序，所以旧程序里“等它装完再删下载目录”永远执行不到，每次更新都在 `Windows\Temp` 留一份。清理放在新版启动时和卸载时（`removeStaleStaging`）。
+- 启动时写 `local.key` 失败，程序会弹错误框（“Could not replace/secure local key file”），这次就没启动成，没人点的话连退出都退不掉。原因是主界面和 host 两个进程不停地重写 `ProgramData\TailRemote` 的权限，同时又在替换文件；上游只试一次。现在权限已经对就不写（`hasSecurity`），撞上了最多等 3 秒（`patiently`），退出时会关掉自己的错误框。平时跑一遍测试约 40 次才碰到一次，反复更新和退出几十次就能复现。
+- CI 里 `firewall.ps1` 任何一步超时都会打印进程、窗口文字和线程堆栈（`Show-Stuck`），先看它，不要当成偶发重跑。
 - Mac 用 `defaults delete` 清设置后，系统会留下一个空的 plist，还可能过一会儿才写。所以清理脚本最后 5 秒内反复删它（`Uninstaller.swift`）。
 
 ### 服务器和 DNS

@@ -167,6 +167,10 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
     }
 }
 
+bool missesScreen(const HostState& state) {
+    return !state.test && !state.assist && GetTickCount64() >= state.addDisplayAfter && vdd::needsDisplay();
+}
+
 void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& test = state.test;
     auto& physicalModes = state.physicalModes;
@@ -315,7 +319,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("remoteUnlock", hasService)
                .set("displayModes", physicalModes)
                .set("virtualDisplays", physicalModes)
-               .set("headless", !test && !state.assist && GetTickCount64() >= state.addDisplayAfter && vdd::needsDisplay())
+               .set("headless", missesScreen(state))
                .set("virtualDisplayDriverInstalled", vddState != vdd::DriverState::NotInstalled)
                .set("virtualDisplayDriverDisabled", vddState == vdd::DriverState::Disabled);
         auto sessArr = payload.addArr("sessions");
@@ -573,7 +577,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         const std::string beforeId = d->id;
         auto before = list;
         list = available();
-        d = findDisplay(list);
+        // Restarting its driver may give the virtual display another number.
+        d = isVirt ? std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); })
+                   : findDisplay(list);
         if (d == list.end()) {
             {
                 std::lock_guard lock(mutex);
@@ -679,7 +685,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                     std::lock_guard lock(mutex);
                     state.lastVddInstallError.clear();
                 }
-                if (automatic) vdd::leadDesktop();
+                vdd::leadDesktop();
                 auto list = available();
                 auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); });
                 if (d != list.end() &&
@@ -696,7 +702,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         if (!vdd::setVirtualDisplay(reqW, reqH, hiDPI, err)) {
             return replyError(res, err.empty() ? "Could not create virtual display." : err, 500);
         }
-        if (automatic) vdd::leadDesktop();
         auto list = available();
         auto d = std::find_if(list.begin(), list.end(), [](const auto& item){ return vdd::isVirtualOutput(item.name); });
         if (d == list.end()) return replyError(res, "The virtual display is unavailable.", 500);

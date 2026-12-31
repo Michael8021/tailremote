@@ -537,6 +537,7 @@ function startViewer() {
       }
     },
     onDisplayChange: createDisplayConfigHandler,
+    reload: load,
     onSessionReady: applyViewerFps,
     getInput: () => input,
     getTransfer: () => transfer,

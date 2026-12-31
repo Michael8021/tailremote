@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <map>
 #include <objbase.h>
 #include <roapi.h>
 #include <thread>
@@ -524,7 +525,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!test && !stop.stop_requested() && !quitting) refresh();
         unsigned ticks = 0;
         bool powerActive = false;
-        int spare = 0;
+        int spare = 0, placeholder = 0, lost = 0;
+        std::map<std::string, RECT> toldBounds;
         while (!stop.stop_requested() && !quitting) {
             Sleep(200);
             bool hasSessions = false;
@@ -567,6 +569,31 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 std::lock_guard lock(mutex);
                 hasSessions = !sessions.empty();
             }
+            // A screen that went away, that Windows made up in its place, or that is somewhere else now: the viewers pick
+            // another, add one, or look again.
+            if ((!test || state.assist) && ticks % 5 == 0) {
+                std::vector<std::pair<std::string, std::shared_ptr<Session>>> watching;
+                if (std::unique_lock modeLock(state.displayModeMutex, std::try_to_lock); hasSessions && modeLock) {
+                    {
+                        std::lock_guard lock(mutex);
+                        for (const auto& [k, active] : sessions) watching.emplace_back(k, active.session);
+                    }
+                    if (!missesScreen(state)) std::erase_if(watching, [&](const auto& entry) {
+                        const auto now = vdd::screenBounds(entry.second->currentDisplayId());
+                        const RECT used = entry.second->currentBounds();
+                        const auto told = toldBounds.find(entry.first);
+                        return now && (EqualRect(&*now, &used) || (told != toldBounds.end() && EqualRect(&*now, &told->second)));
+                    });
+                }
+                if (!hasSessions) toldBounds.clear();
+                if (watching.empty()) lost = 0;
+                else if (++lost == 2 || lost % 10 == 0) {
+                    for (const auto& [key, session] : watching) {
+                        if (const auto now = vdd::screenBounds(session->currentDisplayId())) toldBounds.insert_or_assign(key, *now);
+                        session->displayChanged();
+                    }
+                }
+            }
             if (hasSessions != powerActive) {
                 powerActive = hasSessions;
                 if (assist && assist->sessionsChanged) assist->sessionsChanged(hasSessions);
@@ -595,13 +622,21 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             }
             if (!test && ticks % 25 == 0) {
                 settings::refreshLocalKeyAcl({}, true);
-                // The virtual display that made up for a missing screen gives way to a real one, once nobody is watching.
-                if (hasSessions || !vdd::isSpare()) {
+                // The virtual display that made up for a missing screen gives way to a real one, so that whoever turned that
+                // on gets their desktop back. Those watching move along, see below.
+                if (!vdd::isSpare()) {
                     spare = std::min(spare, 0);
                 } else if (++spare >= 2) {
                     std::lock_guard modeLock(state.displayModeMutex);
                     std::string error;
                     spare = vdd::removeVirtualDisplay(error) ? 0 : -60;
+                }
+                // The placeholder comes back when Windows starts. Should it refuse to go, three tries are enough.
+                if (!vdd::hasPlaceholder()) {
+                    placeholder = 0;
+                } else if (++placeholder >= 2 && placeholder <= 4) {
+                    std::lock_guard modeLock(state.displayModeMutex);
+                    vdd::leadDesktop();
                 }
             }
             if (!test && ticks == 75 && !rtc.hevcSupported()) {

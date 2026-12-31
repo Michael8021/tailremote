@@ -31,6 +31,7 @@ export function initSession({
   scheduleHide,
   onFirstFrame,
   onDisplayChange,
+  reload,
   onSessionReady,
   getInput,
   getTransfer,
@@ -46,6 +47,7 @@ export function initSession({
   let lastConnState = 'none';
   let lastRtcStats = null;
   let version = 0;
+  let reloaded = false;
   let connectOverlayTimer;
   let autoReconnectTimer = null;
   let disconnectTimer = null;
@@ -544,6 +546,7 @@ export function initSession({
         lastIceState = pc.iceConnectionState || lastIceState;
         if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') ov()?.resetHud();
         if (pc.connectionState === 'connected') {
+          reloaded = false;
           clearAutoReconnect(true);
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
           ensureVideoPlaying();
@@ -654,6 +657,9 @@ export function initSession({
         ov()?.showConnection(t('conn.reverseControl', { name: host.name }), true);
         $('reconnect').hidden = $('addVirtualButton').hidden = true;
         $('switchDirection').hidden = $('keepDirection').hidden = false;
+      } else if (error.status === 404 && !reloaded) {
+        reloaded = true; // The screen is gone: look which ones there are, once.
+        reload();
       } else if (error.status && error.status >= 400 && error.status < 500) {
         suppressAutoReconnect = true;
         clearAutoReconnect(true);

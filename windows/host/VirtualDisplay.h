@@ -2,6 +2,7 @@
 #include "media/VirtualDisplayPolicy.h"
 #include <windows.h>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,7 +63,13 @@ bool removeVirtualDisplay(std::string& error);
 // screens of other virtual display drivers count as screens, so that there is never one too many.
 bool needsDisplay();
 
-// Makes the virtual display the main one when there is no other screen, so that windows open on it.
+// Where this one, such as DISPLAY1, is on the desktop. Nothing when it is not in use.
+std::optional<RECT> screenBounds(const std::string& id);
+
+// Whether the screen Windows makes up when there is none is still there next to the virtual display.
+bool hasPlaceholder();
+
+// Makes the virtual display the only one when there is no other screen, so that nothing ends up out of sight.
 void leadDesktop();
 
 // Whether the virtual display was added because there was no screen, rather than by somebody.

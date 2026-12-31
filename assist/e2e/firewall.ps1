@@ -88,7 +88,7 @@ try {
     function Wait-For([string]$What, [scriptblock]$Check) {
         $deadline = (Get-Date).AddSeconds(40)
         while (!(& $Check)) {
-            if ((Get-Date) -gt $deadline) { throw "Timed out: $What" }
+            if ((Get-Date) -gt $deadline) { Show-Stuck; throw "Timed out: $What" }
             Start-Sleep -Milliseconds 200
         }
     }
@@ -106,7 +106,26 @@ try {
             (Get-Process TailRemote -ErrorAction Ignore | Where-Object { $_.Path -eq $standing -and $_.SessionId })
     }
     function Test-Same([string]$A, [string]$B) {
-        (Test-Path -LiteralPath $A) -and (Get-FileHash -LiteralPath $A).Hash -eq (Get-FileHash -LiteralPath $B).Hash
+        (Get-FileHash -LiteralPath $A -ErrorAction Ignore).Hash -eq (Get-FileHash -LiteralPath $B).Hash # It may be changing just now.
+    }
+    # What an app that does not go on is doing: its windows, with the text of a message nobody closed, and its threads.
+    function Show-Stuck {
+        Get-CimInstance Win32_Process -Filter "Name like '%TailRemote%' or Name like '%setup%'" | Format-List ProcessId, CommandLine, CreationDate | Out-String | Write-Host
+        try { Write-Host "update: $((Invoke-Host '/api/status').update | ConvertTo-Json -Compress)" } catch { Write-Host "no answer: $_" }
+        Get-ChildItem "$env:windir\Temp" -Filter 'TailRemoteUpdate*' | Get-ChildItem -Recurse | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+        Get-Content "$env:RUNNER_TEMP\site.log" -Tail 5 -ErrorAction Ignore | ForEach-Object { Write-Host "site: $_" }
+        $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        foreach ($p in Get-Process *TailRemote*, *setup* -ErrorAction Ignore) {
+            $mine = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+            [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $mine) | ForEach-Object {
+                Write-Host "window of $($p.Id) '$($_.Current.ClassName)' '$($_.Current.Name)'"
+                if ($_.Current.ClassName -eq '#32770') {
+                    $_.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { Write-Host "  '$($_.Current.Name)'" }
+                }
+            }
+            if (Test-Path $cdb) { & $cdb -pv -p $p.Id -c '~*k 30; qd' 2>&1 | Where-Object { $_ -notmatch 'NatVis|Repositor|Nuget' } | Out-Host }
+        }
     }
     function Stop-App([string]$Path) {
         [void][Assist.Window]::PostMessageW((Wait-Window 'TailRemote.NativePanel' $Path), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -286,10 +305,12 @@ try {
             $d = Invoke-Host '/api/displays' $new
             Write-Host "Added in $($timer.Elapsed.TotalSeconds) s: $($d | ConvertTo-Json -Compress)"
             if ("$((Get-ChildItem Cert:\LocalMachine\TrustedPublisher).Thumbprint)" -ne $publishers) { throw 'The publisher is still trusted' }
+            if (@((Invoke-Host '/api/status').displays).Count -ne 1) { throw 'Another screen is left next to it' }
             if (!$d.isVirtual -or !$d.primary -or $d.pixelWidth -ne 2560 -or $d.pixelHeight -ne 1440) { throw 'Not the screen asked for' }
             Start-Sleep 12
             $s = Show-Screens 'With the virtual screen'
             if ($s.headless -or !($s.displays | Where-Object isVirtual)) { throw 'The only screen went away' }
+            if (@($s.displays).Count -ne 1) { throw 'Another screen came back next to it' }
         } catch { $problem = $_ } finally { $cards | Enable-PnpDevice -Confirm:$false }
         if ($problem) { Start-Sleep 5; [void](Show-Screens "After '$problem'"); throw $problem }
         Wait-For 'the virtual screen to give way' {
