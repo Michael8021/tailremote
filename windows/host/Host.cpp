@@ -381,7 +381,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             syncMdnsLocked();
             return directFirewallSynced || !persist;
         }
-        if (next.hostKey.empty() || next.deviceId.empty()) {
+        // An assist session is reached through this computer alone and has no identity of its own.
+        if (!assist && (next.hostKey.empty() || next.deviceId.empty())) {
             std::lock_guard lock(mutex);
             directError = "Could not load Direct identity";
             if (applyErr) *applyErr = directError;

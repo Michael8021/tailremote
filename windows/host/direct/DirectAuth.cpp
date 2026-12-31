@@ -300,7 +300,7 @@ bool authorizedLocked(const HostState& state, const Req& req) {
 }
 
 void registerDirectAuth(http::Server& srv, HostState& state) {
-    srv.enableDirectTls(state.auth.tls);
+    if (!state.assist) srv.enableDirectTls(state.auth.tls);
     srv.set_pre_routing_handler([&state](Req& r, Res& res) {
         using enum http::Server::HandlerResponse;
         std::lock_guard lock(state.mutex);

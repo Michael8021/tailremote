@@ -43,7 +43,7 @@
 1. `git fetch upstream`，快进 `main`，在 `assist` 上 `git merge main`。不用 rebase：提交已有几十个，同一处冲突要重复解很多次。v2.5.1 到 v2.6.0 冲突 29 个文件。越早跟越省事，不要攒几个大版本。
    - 解完冲突，把我们自己以前加的每一行和合并结果比一遍，看有没有被悄悄丢掉。Git 不报冲突也会丢：v2.6.0 删掉了 Mac 定时检查更新的调用、防火墙的 `addAllowRule`。
    - Windows 代码可以在 Mac 上先查语法：下载 llvm-mingw 到临时目录，`-fsyntax-only` 逐个过，几分钟，能抓到大部分合并错误。`Encoder.cpp` 和两个 WIC 常量会误报。
-   - 看协助会话怎么登录：v2.6.0 把 Cookie 从 `tr_direct` 换成 `tr_sess`，照搬的话协助全部连不上。relay 两个名字都发，旧版 exe 才能继续用；协助的 host 只认 relay 的令牌（`DirectAuth::admit`、`assistToken`），不读受信任的设备，也不弹审批。
+   - 看协助会话怎么登录：v2.6.0 把 Cookie 从 `tr_direct` 换成 `tr_sess`，照搬的话协助全部连不上。relay 两个名字都发，旧版 exe 才能继续用；协助的 host 只认 relay 的令牌（`DirectAuth::admit`、`assistToken`），不读受信任的设备，也不弹审批。它没有设备身份，上游新加的“没有身份就不启动”要跳过；漏掉时 Windows 上输入连接码后一直连不上，而用 Tailscale 直连测不出来，所以合并后真机两条路都要连一次。
 2. 解冲突时保留“坑”里写了原因的改动，尤其是停用官方更新源。上游网页加了内联脚本或外部资源时改 `serveWeb`。
 3. 推 `assist`，手动跑一次 `release`，这一次要看全部任务，先看 `nat` 里的两步 Latency：上游改动大，不能只看 `ready`。版本号由 `assist/version.sh` 生成：`2.5.1+56` 是官方 2.5.1 加本 fork 的 56 次提交，合并上游后自动从头数。要完整历史，浅克隆只得到官方版本号。
 4. `assist/deploy/deploy.sh <配置> update`。
