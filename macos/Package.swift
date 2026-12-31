@@ -81,6 +81,7 @@ let package = Package(
                 .linkedFramework("CoreFoundation")
             ]
         ),
+        .target(name: "CTailVision", cSettings: [.unsafeFlags(["-std=c11", "-ffp-contract=off"])]),
         .target(name: "VirtualDisplay", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
         .target(
             name: "AssistCore",
@@ -89,7 +90,7 @@ let package = Package(
             cxxSettings: [.unsafeFlags(assistFlags + ["-fobjc-arc"])],
             linkerSettings: [.linkedFramework("Foundation")]
         ),
-        .executableTarget(name: "TailRemote", dependencies: ["CTailRTC", "VirtualDisplay", "AssistCore"]),
+        .executableTarget(name: "TailRemote", dependencies: ["CTailRTC", "CTailVision", "VirtualDisplay", "AssistCore"]),
         .testTarget(name: "HostHTTPServerTests", dependencies: ["TailRemote"])
     ],
     cxxLanguageStandard: .cxx20

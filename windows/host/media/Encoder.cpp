@@ -1,5 +1,5 @@
 #include "Encoder.h"
-#include "AmfHevc.h"
+#include "AmfEncoder.h"
 #include <codecapi.h>
 #include <d3d10.h>
 #include <d3d11.h>
@@ -13,6 +13,15 @@
 #include <cstdio>
 
 namespace tv {
+
+bool tailVisionEnabled() {
+    static const bool enabled = [] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"TAILREMOTE_TAILVISION", value, 2) != 1 || value[0] != L'0';
+    }();
+    return enabled;
+}
+
 namespace {
 
 bool formatHrErr(HRESULT hr, const char* op, std::string* err) {
@@ -82,19 +91,19 @@ void Encoder::setCodecU32(ICodecAPI* api, const GUID& prop, UINT32 val) {
 }
 
 std::vector<std::string> encoders(UINT vendor, VideoCodec codec) {
-    if (codec == VideoCodec::H265 && vendor == kVendorAmd) return {"hevc_amf", "hevc_mf"};
+    if (vendor == kVendorAmd) {
+        if (codec == VideoCodec::H265) return {"hevc_amf", "hevc_mf"};
+        return {"h264_amf", "h264_mf"};
+    }
     return {codec == VideoCodec::H265 ? "hevc_mf" : "h264_mf"};
 }
 
-void Encoder::AsyncState::shutdownMftLocked(bool sentEndOfStream) {
+void Encoder::AsyncState::shutdownMftLocked() {
     if (mftShutDown) return;
     mftShutDown = true;
     if (mft) {
-        if (!sentEndOfStream) {
-            mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-        }
-        mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-        mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        if (streaming && !drainComplete) mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        if (streaming) mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
         if (dxgiManager) {
             mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
         }
@@ -110,7 +119,7 @@ void Encoder::AsyncState::shutdownMftLocked(bool sentEndOfStream) {
 Encoder::AsyncState::~AsyncState() {
     if (!mftShutDown) {
         std::lock_guard lk(mftMutex);
-        shutdownMftLocked(false);
+        shutdownMftLocked();
     }
     outBuffer.Reset();
     outSample.Reset();
@@ -130,44 +139,21 @@ Encoder::~Encoder() {
             std::lock_guard lk(st_->callbackMutex);
             st_->packetCallback = {};
         }
-        bool shouldDrain = false;
-        if (async_ && st_->mft && eventCallback_) {
-            std::lock_guard lk(st_->stateMutex);
-            shouldDrain = (st_->pendingOutputs > 0 && !st_->hasAsyncError && !st_->timedOut);
-            if (shouldDrain) st_->drainComplete = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        std::unique_lock lk(st_->stateMutex);
+        if (async_ && st_->streaming && !st_->drainComplete) {
+            st_->stateCv.wait_until(lk, deadline, [&] { return !st_->pendingOutputs || st_->hasAsyncError; });
         }
-        bool sentEndOfStream = false;
-        if (shouldDrain) {
-            {
-                std::unique_lock mlk(st_->mftMutex, std::chrono::milliseconds(150));
-                if (mlk.owns_lock()) {
-                    st_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-                    st_->mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-                    sentEndOfStream = true;
-                }
-            }
-            if (sentEndOfStream) {
-                std::unique_lock lk(st_->stateMutex);
-                st_->stateCv.wait_for(lk, std::chrono::milliseconds(150), [&] {
-                    return st_->pendingOutputs == 0 || st_->drainComplete || st_->hasAsyncError;
-                });
-            }
-        }
-        {
-            std::lock_guard lk(st_->stateMutex);
-            st_->stopping.store(true, std::memory_order_release);
-        }
+        st_->stopping.store(true, std::memory_order_release);
         st_->stateCv.notify_all();
-        {
-            std::unique_lock lk(st_->stateMutex);
-            st_->stateCv.wait_for(lk, std::chrono::milliseconds(150), [&] {
-                return st_->activeInvokes == 0;
-            });
-        }
-        {
+        const bool idle = st_->stateCv.wait_until(lk, deadline, [&] {
+            return st_->activeInvokes == 0;
+        });
+        lk.unlock();
+        if (idle) {
             std::unique_lock mlk(st_->mftMutex, std::try_to_lock);
             if (mlk.owns_lock()) {
-                st_->shutdownMftLocked(sentEndOfStream);
+                st_->shutdownMftLocked();
             }
         }
     }
@@ -195,6 +181,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     software_ = (backend == "h264_mf_software");
     vbrRateControl_ = false;
     qpFloorVbr_ = false;
+    steadyRate_.reset();
     const bool hevc = backend.starts_with("hevc_");
     hdr_ = hdr && hevc && !software_;
     if (!encodeDevice) encodeDevice = device;
@@ -218,7 +205,6 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     st_->consecutiveStreamChanges = 0;
     st_->drainComplete = false;
     st_->hasAsyncError = false;
-    st_->timedOut = false;
     st_->mftShutDown = false;
     st_->asyncErrorMsg.clear();
     st_->shutdown.Reset();
@@ -242,7 +228,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
             return false;
     }
 
-    if (backend == "hevc_amf") return openAmf(err);
+    if (backend.ends_with("_amf")) return openAmf(hevc, h264Profile, err);
 
     const GUID outSubtype = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
     const GUID inSubtype = hdr_ ? MFVideoFormat_P010 : MFVideoFormat_NV12;
@@ -269,6 +255,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         // CBR pads a still picture up to the full bitrate. With variable rate and a QP floor the
         // stream shrinks to almost nothing once the picture is sharp.
         qpFloorVbr_ = (vendorId == 0x10DE || vendorId == kVendorAmd);
+        steadyRate_.emplace(vbrRateControl_ ? 1 : 4);
         if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
                        "Set adapter LUID", err))
             return false;
@@ -362,15 +349,18 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     st_->mft.As(&codecApi_);
-    const UINT32 rcMode = (vbrRateControl_ || qpFloorVbr_)
+    const bool tuneNvenc = vendorId == 0x10DE && tailVisionEnabled();
+    const auto floorBuffer = static_cast<UINT32>(std::max<int64_t>(1, tuneNvenc
+        ? static_cast<int64_t>(bitrate) * 12 / fps_ : bitrate / 2));
+    const UINT32 rcMode = (vbrRateControl_ || (qpFloorVbr_ && !tuneNvenc))
         ? eAVEncCommonRateControlMode_PeakConstrainedVBR
         : eAVEncCommonRateControlMode_CBR;
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
     } else if (qpFloorVbr_) {
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuneNvenc ? 12u : 20u);
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, floorBuffer);
     } else {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }
@@ -379,7 +369,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
     // A viewer that needs a keyframe asks for one. Those that come on their own hold up the line.
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(std::min(7200, fps_ * 240)));
-    setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed,
+                vendorId == kVendorAmd ? 100u : tuneNvenc ? 0u : 50u);
 
     ComPtr<IMFMediaType> outType;
     if (!requireHr(MFCreateMediaType(&outType), "Create output media type", err) ||
@@ -431,6 +422,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
     if (FAILED(hr)) return requireHr(hr, ("SetOutputType [" + friendlyName_ + "]").c_str(), err);
     st_->configuredOutType = outType;
+    st_->hevc = hevc;
+    st_->hdr = hdr_;
 
     ComPtr<IMFMediaType> inType;
     if (!requireHr(MFCreateMediaType(&inType), "Create input media type", err) ||
@@ -459,8 +452,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     if (vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
     } else if (qpFloorVbr_) {
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
-        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuneNvenc ? 12u : 20u);
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, floorBuffer);
     }
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     applyBitrate(targetBitrate_);
@@ -471,20 +464,22 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     st_->outBufferSize = std::max<DWORD>(streamInfo.cbSize, 1024 * 1024);
 
     if (!requireHr(st_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Begin streaming", err)) return false;
+    st_->streaming = true;
     if (!requireHr(st_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Start of stream", err)) return false;
     if (async_ && !startAsyncEvents(err)) return false;
     return true;
 }
 
-bool Encoder::openAmf(std::string* err) {
-    auto amf = std::make_unique<AmfHevc>();
+bool Encoder::openAmf(bool hevc, H264Profile h264Profile, std::string* err) {
+    auto amf = std::make_unique<AmfEncoder>();
     AsyncState* st = st_.get(); // Outlives amf_, whose thread ends with it.
-    if (!amf->open(encodeDevice_.Get(), width_, height_, fps_, targetBitrate_, hdr_,
+    if (!amf->open(encodeDevice_.Get(), width_, height_, fps_, targetBitrate_, hevc, h264Profile, hdr_,
                    [st](const uint8_t* data, size_t size, int64_t time, bool key) { deliver(*st, data, size, time, key); },
                    [st](const std::string& message) { recordAsyncError(*st, message); }, err))
         return false;
     amf_ = std::move(amf);
-    friendlyName_ = "AMF HEVC";
+    friendlyName_ = hevc ? "AMF HEVC" : "AMF H.264";
+    steadyRate_.emplace();
     async_ = true;
     return true;
 }
@@ -508,7 +503,7 @@ void Encoder::setBitrate(int bitrate) {
     if (bitrate <= 0) return;
     std::lock_guard lk(st_->mftMutex);
     targetBitrate_ = bitrate;
-    applyBitrate(bitrate);
+    if (!steadyRate_) applyBitrate(bitrate); // Otherwise the next frame decides.
 }
 
 } // namespace tv

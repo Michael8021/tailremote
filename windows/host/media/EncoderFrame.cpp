@@ -1,5 +1,6 @@
 #include "Encoder.h"
-#include "AmfHevc.h"
+#include "AmfEncoder.h"
+#include "hevc/HevcVuiPatcher.h"
 #include <codecapi.h>
 #include <d3d11.h>
 #include <mfapi.h>
@@ -169,7 +170,6 @@ bool Encoder::waitPending(unsigned timeoutMs, std::string* err) {
         return false;
     }
     if (!done) {
-        st_->timedOut = true;
         if (err) *err = "Timed out waiting for pending encoder output";
         return false;
     }
@@ -186,7 +186,7 @@ bool Encoder::drain(unsigned timeoutMs, std::string* err) {
         }
         {
             std::lock_guard lk(st_->mftMutex);
-            st_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            st_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, inStreamId_);
             st_->mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
         }
         std::unique_lock lk(st_->stateMutex);
@@ -198,7 +198,6 @@ bool Encoder::drain(unsigned timeoutMs, std::string* err) {
             return false;
         }
         if (!done && st_->pendingOutputs > 0) {
-            st_->timedOut = true;
             if (err) *err = "Timed out draining encoder";
             return false;
         }
@@ -206,7 +205,7 @@ bool Encoder::drain(unsigned timeoutMs, std::string* err) {
     }
     {
         std::lock_guard lk(st_->mftMutex);
-        st_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        st_->mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, inStreamId_);
         st_->mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
     }
     for (;;) {
@@ -423,7 +422,14 @@ void Encoder::deliver(AsyncState& st, const uint8_t* data, size_t size, int64_t 
     {
         std::lock_guard lk(st.callbackMutex);
         if (!st.stopping.load(std::memory_order_acquire) && st.packetCallback) {
-            st.packetCallback(EncodedPacket{data, size, outPts, key, encodeSeconds});
+            EncodedPacket packet{data, size, outPts, key, encodeSeconds};
+            std::vector<uint8_t> patched;
+            if (key && st.hevc) patched = hevc::patchColour({data, size}, st.hdr);
+            if (!patched.empty()) {
+                packet.data = patched.data();
+                packet.size = patched.size();
+            }
+            st.packetCallback(packet);
         }
     }
     {
@@ -670,7 +676,9 @@ Encoder::Timing Encoder::nextTiming(int64_t pts, bool isStaticSettle) {
 void Encoder::applyEffectiveBitrate(const Timing& timing, bool isStaticSettle) {
     if (targetBitrate_ <= 0) return;
     int effectiveBitrate = targetBitrate_;
-    if (!vbrRateControl_ && isStaticSettle && timing.duration > timing.frame) {
+    if (steadyRate_) {
+        effectiveBitrate = steadyRate_->next(targetBitrate_, timing.duration, timing.frame, isStaticSettle);
+    } else if (!vbrRateControl_ && isStaticSettle && timing.duration > timing.frame) {
         const int64_t scaled = (static_cast<int64_t>(targetBitrate_) * timing.duration) / timing.frame;
         const int64_t cap = std::min<int64_t>(static_cast<int64_t>(targetBitrate_) * 8LL, 100000000LL);
         effectiveBitrate = static_cast<int>(std::clamp<int64_t>(scaled, targetBitrate_, cap));
@@ -691,7 +699,6 @@ bool Encoder::submitAmf(int64_t pts, bool key, std::string* err, bool isStaticSe
             return false;
         }
         if (!ready || st_->stopping.load(std::memory_order_acquire)) {
-            st_->timedOut = !ready;
             if (err) *err = ready ? "Encoder stopping" : "Timed out waiting for encoder output";
             return false;
         }
@@ -728,7 +735,6 @@ bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key,
                 return false;
             }
             if (!ready || st_->inputCredits <= 0) {
-                st_->timedOut = true;
                 if (err) *err = "Timed out waiting for async encoder input";
                 return false;
             }

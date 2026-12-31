@@ -18,7 +18,7 @@ bool requestHead(const std::string& token, std::string_view asked, std::string& 
     const auto doc = JsonDoc::parse(std::string(asked));
     if (!doc || !doc.root().isObject()) return false;
     const auto root = doc.root();
-    const std::string common = " HTTP/1.1\r\nHost: assist-host\r\nCookie: tr_direct=" + token + "\r\nConnection: close\r\n";
+    const std::string common = " HTTP/1.1\r\nHost: assist-host\r\nCookie: tr_sess=" + token + "\r\nConnection: close\r\n";
     const std::string download = root.str("download");
     if (!download.empty()) {
         if (!plain(download)) return false;

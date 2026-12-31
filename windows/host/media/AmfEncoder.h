@@ -1,5 +1,6 @@
 #pragma once
 #include "Desktop.h"
+#include "EncoderSelection.h"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -7,9 +8,12 @@
 
 namespace tv {
 
-// AMD's HEVC encoder through AMF, the driver's own interface. Media Foundation offers one QP floor
-// and AMD applies it to key frames only, so a nearly still desktop costs tens of Mbps there.
-class AmfHevc {
+// AMD's encoders through AMF, the driver's own interface. Media Foundation gives no say in two things
+// that decide the picture. The preset: only "quality" follows text that moves. With "balanced" a
+// scrolled page costs twice the data and comes out unreadable, at the same speed. And for HEVC the QP
+// floor, which AMD applies to key frames only there, so a nearly still desktop costs tens of Mbps.
+// Do not call setBitrate() often: every change starts the rate control over (see SteadyRate.h).
+class AmfEncoder {
 public:
     // Data is valid during the call only. Both run on the output thread.
     using Output = std::function<void(const uint8_t* data, size_t size, int64_t time, bool key)>;
@@ -17,11 +21,11 @@ public:
 
     static bool available();
 
-    AmfHevc();
-    ~AmfHevc();
-    AmfHevc(const AmfHevc&) = delete;
+    AmfEncoder();
+    ~AmfEncoder();
+    AmfEncoder(const AmfEncoder&) = delete;
 
-    bool open(ID3D11Device* device, int width, int height, int fps, int bitrate, bool hdr,
+    bool open(ID3D11Device* device, int width, int height, int fps, int bitrate, bool hevc, H264Profile profile, bool hdr,
               Output output, Failure failure, std::string* err);
     // The texture to draw the next frame into, before submit().
     ID3D11Texture2D* input(std::string* err);

@@ -1,6 +1,7 @@
 #pragma once
 #include "Desktop.h"
 #include "EncoderSelection.h"
+#include "SteadyRate.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -8,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,7 +25,8 @@ struct IMFDXGIDeviceManager;
 struct ICodecAPI;
 
 namespace tv {
-class AmfHevc;
+class AmfEncoder;
+bool tailVisionEnabled();
 enum class VideoCodec { H264, H265 };
 
 struct EncodedPacket {
@@ -74,9 +77,11 @@ private:
         DWORD outBufferCap = 0;
         DWORD outStreamId = 0;
         DWORD outBufferSize = 0;
+        bool hevc = false;
+        bool hdr = false;
         bool providesSamples = false;
 
-        std::timed_mutex mftMutex;
+        std::mutex mftMutex;
         std::mutex stateMutex;
         std::condition_variable stateCv;
         std::mutex callbackMutex;
@@ -88,14 +93,14 @@ private:
         int consecutiveStreamChanges = 0;
         bool drainComplete = false;
         bool hasAsyncError = false;
-        bool timedOut = false;
+        bool streaming = false;
         bool mftShutDown = false;
         std::string asyncErrorMsg;
         PtsEntry ptsRing[64]{};
         size_t ptsWrite = 0;
 
         ~AsyncState();
-        void shutdownMftLocked(bool sentEndOfStream);
+        void shutdownMftLocked();
     };
 
     static bool requireHr(HRESULT hr, const char* op, std::string* err);
@@ -114,7 +119,7 @@ private:
     bool acquirePoolTexture(IMFSample* sample, ComPtr<ID3D11Texture2D>& out, std::string* err);
     bool uploadNv12ToTexture(ID3D11Texture2D* dstTex, const uint8_t* srcData, UINT srcRowPitch, std::string* err);
     bool copyCaptured(ID3D11Texture2D* dst, ID3D11Texture2D* src, std::string* err);
-    bool openAmf(std::string* err);
+    bool openAmf(bool hevc, H264Profile h264Profile, std::string* err);
     bool submitAmf(int64_t pts, bool key, std::string* err, bool isStaticSettle);
     bool submitSample(IMFSample* sample, int64_t pts, bool key,
                       std::string* err, bool isStaticSettle);
@@ -124,7 +129,7 @@ private:
     void applyBitrate(int bitrate);
 
     std::shared_ptr<AsyncState> st_;
-    std::unique_ptr<AmfHevc> amf_; // In place of st_->mft for hevc_amf.
+    std::unique_ptr<AmfEncoder> amf_; // In place of st_->mft for hevc_amf and h264_amf.
     ComPtr<IMFAsyncCallback> eventCallback_;
     ComPtr<ICodecAPI> codecApi_;
     ComPtr<ID3D11Device> encodeDevice_;
@@ -177,13 +182,15 @@ private:
     bool hdr_ = false;
     bool vbrRateControl_ = false;
     bool qpFloorVbr_ = false;
+    std::optional<SteadyRate> steadyRate_; // For all but the software encoder.
 };
 
 std::vector<std::string> encoders(UINT vendor, VideoCodec codec = VideoCodec::H264);
 std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, VideoCodec codec, int fps, int bitrate,
                                       std::string& implementation, const std::vector<std::string>& failed,
                                       std::string* err = nullptr,
-                                      H264Profile h264Profile = H264Profile::Baseline, bool hdr = false);
+                                      H264Profile h264Profile = H264Profile::Baseline, bool hdr = false,
+                                      bool keepLocal = false);
 std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec codec, int fps, int bitrate,
                                                std::string& implementation, const std::vector<std::string>& failed,
                                                std::string* err = nullptr,

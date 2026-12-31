@@ -142,7 +142,7 @@ func main() {
 	h.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { reply(w, map[string]any{}) })
 	go func() {
 		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			c, err := r.Cookie("tr_direct")
+			c, err := r.Cookie("tr_sess")
 			if err != nil || c.Value != token {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return

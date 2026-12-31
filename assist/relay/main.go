@@ -109,7 +109,8 @@ func newServer(cfg config) (*server, error) {
 			p.Out.Header.Del("X-Real-Ip")
 			p.Out.Header.Del("Referer")
 			p.Out.Header.Del(pageHeader)
-			p.Out.Header.Set("Cookie", "tr_direct="+a.token)
+			// Hosts before 2.6 know the first name, later ones the second.
+			p.Out.Header.Set("Cookie", "tr_direct="+a.token+"; tr_sess="+a.token)
 			if p.Out.Method != http.MethodGet && p.Out.Method != http.MethodHead {
 				p.Out.Header.Set("Origin", "http://"+hostAuthority)
 			} else {

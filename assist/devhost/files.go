@@ -86,7 +86,7 @@ func requestHead(asked []byte, token string) (string, bool) {
 		return "", false
 	}
 	log.Print("direct file request ", string(asked))
-	common := " HTTP/1.1\r\nHost: assist-host\r\nCookie: tr_direct=" + token + "\r\nConnection: close\r\n"
+	common := " HTTP/1.1\r\nHost: assist-host\r\nCookie: tr_sess=" + token + "\r\nConnection: close\r\n"
 	if in["download"] != "" {
 		return "GET /api/files/download?token=" + url.QueryEscape(in["download"]) + common + "\r\n", true
 	}

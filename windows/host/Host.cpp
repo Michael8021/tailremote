@@ -36,7 +36,8 @@ JsonDoc parseBody(const std::string& text) {
 }
 void registerPeersRoute(http::Server& server, HostState& state, std::function<void()> onLocalRequest) {
     server.Get("/api/peers", [&state, onLocalRequest = std::move(onLocalRequest)](const Req& r, Res& res) {
-        if (onLocalRequest && state.local && state.local(r)) onLocalRequest();
+        const bool refresh = r.has_param("refresh") && r.get_param_value("refresh") == "1";
+        if (refresh && onLocalRequest && state.local && state.local(r)) onLocalRequest();
         std::vector<TailnetPeer> peers;
         bool online = false;
         {
@@ -72,7 +73,6 @@ void registerPeersRoute(http::Server& server, HostState& state, std::function<vo
         };
         if (!online) return writePeers({}, true);
 
-        const bool refresh = r.has_param("refresh") && r.get_param_value("refresh") == "1";
         writePeers(state.peerCache.get(peers, refresh), true);
     });
 }
@@ -120,8 +120,16 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     }
     if (assist) {
         state.updaterMgr.disable(); // An update would end the session, and is not the helper's to decide.
+        // Nobody but the relay gets in: no trusted devices, no approval prompt, no code.
         state.directCfg = DirectConfig{true, 0, assist->token};
+        state.auth.admit(assist->token);
         state.rtc.setLink(assist->openLink);
+    } else if (!test || options) {
+        auto dir = fs::parentPath(test ? localKeyOverride : settings::defaultLocalKeyPath());
+        if (!dir.empty() && state.auth.load(dir)) {
+            state.directCfg.hostKey = state.auth.tls.load(fs::join(dir, L"direct.key"));
+        }
+        state.directCfg.deviceId = settings::loadOrCreateDeviceId(test ? fs::join(dir, L"device.id") : std::wstring{});
     }
     // Display modes changed through the regular host are not an assist session's to restore.
     state.restorePending = state.physicalModes && !assist;
@@ -170,9 +178,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             auto ifaces = listDirectInterfaces();
             if (!ifaces.empty()) hostIP = ifaces.front().address;
         }
-        const std::string devId = settings::loadOrCreateDeviceId();
+        const auto& devId = directCfg.deviceId;
         if (!authority.empty() && hasDirect && !hostIP.empty()) {
-            directMdns.start(deviceName(), hostIP, boundDirectPort, "http", "https://" + authority, devId);
+            directMdns.start(deviceName(), hostIP, boundDirectPort, "http", "https://" + authority, devId, directCfg.hostKey);
             return;
         }
         if (!authority.empty()) {
@@ -181,11 +189,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 unsigned long parsed = std::strtoul(authority.c_str() + colon + 1, nullptr, 10);
                 if (parsed > 0 && parsed <= 65535) servePort = static_cast<uint16_t>(parsed);
             }
-            directMdns.start(deviceName(), {}, servePort, {}, "https://" + authority, devId);
+            directMdns.start(deviceName(), {}, servePort, {}, "https://" + authority, devId, directCfg.hostKey);
             return;
         }
         if (hasDirect) {
-            directMdns.start(deviceName(), hostIP, boundDirectPort, "http", {}, devId);
+            directMdns.start(deviceName(), hostIP, boundDirectPort, "http", {}, devId, directCfg.hostKey);
             return;
         }
         directMdns.stop();
@@ -232,7 +240,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         syncMdns();
     };
-    state.available = [test, fixtureWindow, testOutput] {
+    state.available = [test, fixtureWindow, testOutput, options] {
+        if (options && !fixtureWindow && !testOutput) {
+            Display d{};
+            d.id = "fixture";
+            d.bounds = {0, 0, 640, 480};
+            return std::vector<Display>{d};
+        }
         auto outputs = displays();
         if (test && testOutput)
             std::erase_if(outputs,[&](const auto& d){return d.primary || d.id!=testOutput;});
@@ -265,6 +279,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                constantTimeEqual(r.get_header_value(settings::kLocalKeyHeader), state.localKey);
     };
     registerTailnetAuth(server, state);
+    registerApprovalRoutes(server, state);
     updaterMgr.setOnStateChanged([&](const updater::RemoteSnapshot& snap) {
         if (quitting) return;
         uint8_t stateCode = 0;
@@ -322,8 +337,21 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     };
 
     bool directFirewallSynced = true;
-    auto applyDirectConfigLocked = [&](const DirectConfig& next, bool persist, std::string* applyErr = nullptr, bool* appliedOut = nullptr) -> bool {
-        if (appliedOut) *appliedOut = false;
+    auto applyDirectConfigLocked = [&](const DirectConfig& next, bool persist, std::string* applyErr = nullptr,
+                                       std::vector<std::shared_ptr<Session>>* revoked = nullptr) -> bool {
+        auto publishLocked = [&] {
+            if (revoked && ((!next.enabled && directCfg.enabled) || next.token != directCfg.token)) {
+                state.auth.resetSessions();
+                for (auto it = sessions.begin(); it != sessions.end();) {
+                    if (it->second.direct) {
+                        revoked->push_back(std::move(it->second.session));
+                        it = state.endSession(it);
+                    } else ++it;
+                }
+            }
+            directCfg = next;
+            authFailures.clear();
+        };
         auto syncDirectFirewall = [&](uint16_t port) -> bool {
             if (test || options) return true;
             // Fork: the single exe always has the rights to do it, but opens the port only when asked.
@@ -342,9 +370,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             directFirewallSynced = syncDirectFirewall(0);
             {
                 std::lock_guard lock(mutex);
-                directCfg = next;
-                if (appliedOut) *appliedOut = true;
-                authFailures.clear();
+                publishLocked();
                 if (!directFirewallSynced && persist) {
                     directError = "Could not update Windows Firewall rule";
                     if (applyErr) *applyErr = directError;
@@ -355,6 +381,12 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             syncMdnsLocked();
             return directFirewallSynced || !persist;
         }
+        if (next.hostKey.empty() || next.deviceId.empty()) {
+            std::lock_guard lock(mutex);
+            directError = "Could not load Direct identity";
+            if (applyErr) *applyErr = directError;
+            return false;
+        }
         if (directServer && boundDirectPort == next.port) {
             if (persist && !saveDirectConfig(next, applyErr)) return false;
             directBindPending.store(false, std::memory_order_release);
@@ -363,9 +395,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             }
             {
                 std::lock_guard lock(mutex);
-                directCfg = next;
-                if (appliedOut) *appliedOut = true;
-                authFailures.clear();
+                publishLocked();
                 if (!directFirewallSynced && persist) {
                     directError = "Could not update Windows Firewall rule for port " + std::to_string(next.port);
                     if (applyErr) *applyErr = directError;
@@ -409,10 +439,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         std::thread nextThread([raw] { raw->listen_after_bind(); });
         {
             std::lock_guard lock(mutex);
-            directCfg = next;
-            if (appliedOut) *appliedOut = true;
+            publishLocked();
             directError.clear();
-            authFailures.clear();
         }
         directServer = std::move(srv);
         boundDirectPort = assist ? static_cast<uint16_t>(assistPort) : next.port;
@@ -458,12 +486,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         std::vector<std::shared_ptr<Session>> revoked;
         {
             std::lock_guard dlock(directServerMutex);
-            DirectConfig prev;
+            DirectConfig next;
             {
                 std::lock_guard lock(mutex);
-                prev = directCfg;
+                next = directCfg;
             }
-            DirectConfig next = prev;
             if (body["enabled"].isBool())
                 next.enabled = body.boolean("enabled");
             if (auto pv = body["port"]; !pv.isNull()) {
@@ -479,22 +506,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 next.token = generateDirectToken(&tokErr);
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
             }
-            const bool revokeDirect = (!next.enabled && prev.enabled) || (next.token != prev.token);
             std::string applyErr;
-            bool applied = false;
-            const bool ok = applyDirectConfigLocked(next, !test, &applyErr, &applied);
-            if (applied && revokeDirect) {
-                std::lock_guard lock(mutex);
-                for (auto it = sessions.begin(); it != sessions.end(); ) {
-                    if (it->second.direct) {
-                        revoked.push_back(std::move(it->second.session));
-                        it = sessions.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-            if (!ok) {
+            if (!applyDirectConfigLocked(next, !test, &applyErr, &revoked)) {
                 return replyError(res, applyErr.empty() ? "Could not apply Direct Network settings" : applyErr, 500);
             }
             std::lock_guard lock(mutex);
@@ -545,7 +558,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     for (auto it = sessions.begin(); it != sessions.end(); ) {
                         if (it->second.session->expired()) {
                             expired.push_back(std::move(it->second.session));
-                            it = sessions.erase(it);
+                            it = state.endSession(it);
                         } else {
                             ++it;
                         }

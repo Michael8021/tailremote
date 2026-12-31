@@ -57,7 +57,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### AMD Advanced Media Framework (AMF) MIT License Notice
 
-`windows/third_party/AMF` contains AMF interface headers used by the HEVC encoder on AMD GPUs:
+`windows/third_party/AMF` contains AMF interface headers used by the HEVC and H.264 encoders on AMD GPUs:
 
 ```text
 MIT license 

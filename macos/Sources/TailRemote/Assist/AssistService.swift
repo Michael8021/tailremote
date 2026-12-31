@@ -120,7 +120,7 @@ final class AssistService {
         Task {
             do {
                 try await server.configureDirect(host.directConfig)
-                let port = await server.directPort
+                let port = await server.directBoundPort
                 guard run?.id == id, self.raw != nil else { return }
                 tr_assist_host_ready(raw, id, port)
             } catch {

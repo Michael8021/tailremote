@@ -265,7 +265,7 @@ func TestApprovalAndProxy(t *testing.T) {
 	eventually(t, "active", func() bool { return c.state()["state"] == "active" })
 
 	s, body, hdr := c.do("GET", "/api/status", nil, "")
-	if s != 200 || !strings.Contains(body, `"cookie":"tr_direct=`+hostToken+`"`) || !strings.Contains(body, `"host":"assist-host"`) {
+	if s != 200 || !strings.Contains(body, `"cookie":"tr_direct=`+hostToken+`; tr_sess=`+hostToken+`"`) || !strings.Contains(body, `"host":"assist-host"`) {
 		t.Fatal(s, body)
 	}
 	if hdr.Get("Set-Cookie") != "" || !strings.HasPrefix(hdr.Get("Content-Security-Policy"), "sandbox") {
