@@ -341,6 +341,7 @@
 - 测试里 `osascript` 复制文件，约三次有一次只清空、内容没写进去就退出了，剪贴板一直是空的，看起来像 App 漏发。所以测试写完要确认，不在就重写。
 - Mac 端到端测试要用 `TAILREMOTE_UI_TEST=1` 构建的 app，`assist.mjs` 通过标准输入按按钮。在有人用的 Mac 上加 `--gentle`：不点击、不动剪贴板。正式版构建去掉了反射信息，Swift 枚举不能直接打印成名字。
 - CI 偶发失败先别当成机器慢。`testStalledDownloadAllowsOtherConnectionsAndReleasesFile` 时过时不过，是上游 Mac 版的真问题：下载中途对方重置连接，`NWConnection` 进入 `.failed` 后不会通知还没发完的发送，文件和连接一直占到 300 秒超时。要在 `.failed` 时调用 `cancel()`（`TailHTTP.swift`）。本机没有 Xcode，可以用 `swiftc` 单独编译 `TailHTTP.swift` 加一个小客户端来复现。
+- 测试用的浏览器不能碰真实扬声器：在 Mac 上测完后浏览器虽已退出，`coreaudiod` 仍替它们空转，8 个就占 75% CPU、11 GB 内存，还不让电脑睡眠，只能 `sudo killall coreaudiod`。`--mute-audio` 不够，它照样打开扬声器。浏览器一律用 `assist/e2e/browser.mjs` 的 `launch` 启动（带 `--disable-audio-output`），`checkSpeaker` 在播放时检查，用了就失败。
 - `deploy` 任务偶尔报“Nginx needs TCP 80 and 443”，占用者是 `outbound-proxy`：那是 GitHub 部分机器自带的代理，和代码无关，`gh run rerun <编号> --failed` 换台机器即可。
 - CI 的端到端测试只检查键鼠消息已发出，没有检查对方电脑真的收到输入。
 - 真机测试手动加的防火墙规则（如 `TailRemote-Assist-LAN-Test`）卸载程序不会删，测完要当场用管理员权限删掉。

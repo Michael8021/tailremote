@@ -5,7 +5,6 @@
 // --no-udp: the host's network blocks UDP; its media must come through a WebSocket.
 // --trace relay | direct | port: the notes a page keeps of its connection (see trace.go) of a session that
 //   stays on the relay, never uses it, or gets through to a port the host never told.
-import { chromium } from 'playwright';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { createSocket } from 'node:dgram';
@@ -14,6 +13,7 @@ import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkSpeaker, launch } from './browser.mjs';
 
 const { values: opt } = parseArgs({
   options: {
@@ -292,9 +292,9 @@ try {
     code = (await until(() => host.log.match(/CODE (\d{6})/), 'code'))[1];
   }
 
-  browser = await chromium.launch({
+  browser = await launch({
     ...(opt.browser ? { executablePath: opt.browser } : { channel: opt.channel }),
-    args: ['--autoplay-policy=no-user-gesture-required', '--unsafely-treat-insecure-origin-as-secure=' + origin],
+    args: ['--unsafely-treat-insecure-origin-as-secure=' + origin],
   });
   const context = await browser.newContext({ viewport: { width: 1000, height: 640 }, ...(opt.zh ? { locale: 'zh-CN' } : {}) });
   page = await context.newPage();
@@ -459,6 +459,7 @@ try {
   if (opt['relay-only']) assert(stats.local === 'relay', 'media bypassed TURN');
   const shown = await page.evaluate((id) => fetch(`/api/sessions/${id}/stats`).then((r) => r.json()), sessionID);
   assert(shown.networkPath.startsWith([stats.local, stats.remote].includes('relay') ? 'peer-relay' : 'direct'), 'wrong connection path shown');
+  checkSpeaker();
   if (opt.shots) {
     mkdirSync(opt.shots, { recursive: true });
     await page.screenshot({ path: join(opt.shots, 'desktop.png') });

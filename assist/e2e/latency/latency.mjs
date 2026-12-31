@@ -1,12 +1,12 @@
 // How long a frame takes from the host's engine to the screen of a real browser, on several networks.
 //   node latency.mjs <host binary> <h264 with access unit delimiters> [network,...] [seconds]
 // Fails when a network is slower than its limit, for example after merging a new upstream version.
-import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
+import { checkSpeaker, launch } from '../browser.mjs';
 
 const [, , bin, video, only = '', seconds = '10'] = process.argv;
 const D = Number(seconds) * 1000;
@@ -75,7 +75,7 @@ async function proxy(net, target) {
   return { port: viewer.address().port, close() { live = false; viewer.close(); host.close(); } };
 }
 
-const browser = await chromium.launch({ channel: process.env.CHANNEL, args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const browser = await launch({ channel: process.env.CHANNEL, args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 async function measure(net) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -132,6 +132,7 @@ async function measure(net) {
     const at = (p) => Math.round(late[Math.floor((late.length - 1) * p)]);
     return { fps: Math.round(late.length / D * 1000), p50: at(0.5), p90: at(0.9), p99: at(0.99) };
   }, { sdp: answer.replaceAll(` ${port} `, ` ${link.port} `), began: Number(began) - zero, D });
+  checkSpeaker();
   host.kill();
   link.close();
   await context.close();
