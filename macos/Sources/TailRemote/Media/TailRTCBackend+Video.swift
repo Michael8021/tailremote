@@ -432,6 +432,7 @@ extension TailRTCSession {
         var fps = 0
         var saverMotion = false
         var burstBps = 0
+        var opensEncoder = false
         let (session, oldEncoder, lowLatency, shouldForceKF, vtPtsNs, frameDurationNs, expectedFpsUpdate, settleActive): (VTCompressionSession?, OwnedVTEncoder?, Bool, Bool, Int64, Int64, Int?, Bool) = encodeLock.withLock {
             guard !isClosed else { return (nil, nil, false, false, 0, 0, nil, false) }
             var preferSpeed = vtPrefersSpeed
@@ -489,6 +490,7 @@ extension TailRTCSession {
             } else {
                 clampedDeltaNs = minDeltaNs
             }
+            opensEncoder = lastVTPtsNs == 0
             let nextPtsNs = Self.nextEncoderPtsNs(
                 timestampNs: timestampNs,
                 lastInputTimestampNs: lastEncodeTimestampNs,
@@ -619,6 +621,11 @@ extension TailRTCSession {
             infoFlagsOut: nil
         )
         if encStatus != noErr { tailVision?.failed(sequence) }
+        if opensEncoder {
+            // VideoToolbox asks this process for the pixel format during the first frame. The call that
+            // sends a second one holds the lock the answer needs, and then nothing is ever encoded again.
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        }
         if encStatus != noErr && shouldForceKF {
             armKeyFrame()
         }

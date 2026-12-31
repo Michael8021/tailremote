@@ -36,11 +36,14 @@
 
 `main` 只跟 `upstream/main` 快进，功能在 `assist`。上游自动关闭外部 PR，不要向它提交。
 
-`upstream.yml` 每天在 GitHub 上查上游有没有新版，有就让任务失败（会发邮件），日志里写明能否直接合并、哪些文件冲突。`assist` 是默认分支时它才会定时运行。
+上游出新版时由用户叫人手动合并（用户 2026-12-31 决定：每次情况不同，不要自动检查，原来每天检查的 `upstream.yml` 已删）。定位是以上游为底：新特性都要有、默认开着，我们只加远程协助和优化。
 
 ### 升级到上游新版本
 
-1. `git fetch upstream`，快进 `main`，在 `assist` 上 `git merge main`。不用 rebase：提交已有几十个，同一处冲突要重复解很多次。冲突多半在 `tailrtc/src/sctp*.c/h`、`Session.cpp` 和 `panel/*`。把现在的改动套到 v2.5.0 上试过，冲突 3 个文件，都在 SCTP；套到 v2.4.0 上冲突 13 个。越早跟越省事，不要攒几个大版本。
+1. `git fetch upstream`，快进 `main`，在 `assist` 上 `git merge main`。不用 rebase：提交已有几十个，同一处冲突要重复解很多次。v2.5.1 到 v2.6.0 冲突 29 个文件。越早跟越省事，不要攒几个大版本。
+   - 解完冲突，把我们自己以前加的每一行和合并结果比一遍，看有没有被悄悄丢掉。Git 不报冲突也会丢：v2.6.0 删掉了 Mac 定时检查更新的调用、防火墙的 `addAllowRule`。
+   - Windows 代码可以在 Mac 上先查语法：下载 llvm-mingw 到临时目录，`-fsyntax-only` 逐个过，几分钟，能抓到大部分合并错误。`Encoder.cpp` 和两个 WIC 常量会误报。
+   - 看协助会话怎么登录：v2.6.0 把 Cookie 从 `tr_direct` 换成 `tr_sess`，照搬的话协助全部连不上。relay 两个名字都发，旧版 exe 才能继续用；协助的 host 只认 relay 的令牌（`DirectAuth::admit`、`assistToken`），不读受信任的设备，也不弹审批。
 2. 解冲突时保留“坑”里写了原因的改动，尤其是停用官方更新源。上游网页加了内联脚本或外部资源时改 `serveWeb`。
 3. 推 `assist`，手动跑一次 `release`，这一次要看全部任务，先看 `nat` 里的两步 Latency：上游改动大，不能只看 `ready`。版本号由 `assist/version.sh` 生成：`2.5.1+56` 是官方 2.5.1 加本 fork 的 56 次提交，合并上游后自动从头数。要完整历史，浅克隆只得到官方版本号。
 4. `assist/deploy/deploy.sh <配置> update`。
@@ -275,7 +278,17 @@
 ### 画面编码
 
 - Windows 的 H.264 原来每 4 秒强制发一个关键帧（H.265 是 2 分钟）。Intel 核显、1920×1080 文字，目标 16 Mbps 时那一帧 919 KB，要多等 459 ms；目标 5 Mbps 时 406 KB、737 ms。改成和 H.265 一样，最长等待降到 277 和 291 ms，画质高约 1 dB；丢包时接收端会自己要关键帧。
-- AMD 编码器的固定码率会用 `FF` 填充字节凑满带宽。要用可变码率加 QP 下限 20。H.264 经 Media Foundation 设 `MinQP` 即可（RX 5700、2560x1440、上限 50 Mbps：只动鼠标 50 → 2.3 Mbps，静止 6.7 → 约 0）。HEVC 经 Media Foundation 时 `MinQP` 只对首个 I 帧生效，P 帧仍降到 QP 0，所以 `media/AmfHevc.cpp` 直接调用显卡驱动自带的 AMF，分别设 I 帧和 P 帧的下限；AMF 打不开时退回 `hevc_mf`，此时自动模式选 H.264。AMF 能一次收很多帧，提交前要等在途的少于 2 帧，否则延迟变大，编码器测速也会把它判为不合格。头文件在 `windows/third_party/AMF`（MIT，v1.4.35），版本号要取头文件和驱动两者中较小的，旧驱动会拒绝更新的版本号。
+- **AMD 糊（2026-12-31 查清）**：目标 18 Mbps，实际收到约 0，QP 46–51，H.264 和 H.265 都这样。两个原因，都和网络无关：
+  - 预设要用“质量”。“均衡”档认不出画面在平移，拖动和滚动时每帧等于重画；两档编码耗时一样。
+  - AMD 每改一次码率，码率控制就从头来。以前静止时每帧按时长改一次，画质就一直停在最差。`SteadyRate.h`：变化攒到 15%（变小是 8%）才改；真正停下后一次提到 4 倍，连续三帧有变化才降回来，光标闪烁不算。
+  - RX 5700、1920×1080 真实文字、18 Mbps，H.265：静止 QP 51 → 20；拖动 26 → 42 dB；滚动 21 → 43 dB，流量还少三分之一。4 Mbps：静止 QP 51 → 20，滚动 17 → 28 dB。
+  - H.264 也改走 AMF（`AmfEncoder`，两种编码共用），因为 Media Foundation 选不了预设。AMF 打不开才退回 Media Foundation。
+  - 以前测过却没发现，是因为测试程序只设一次码率、一直在动。测编码器要像真的在用：码率一直在小幅变，动和停混在一起，看静止时的 QP。
+  - `SteadyRate` 对 NVIDIA 和 Intel 也生效，这两种没有实测；Intel 不提 4 倍。
+  - 判断是不是编码器的问题：`/api/sessions/<编号>` 的 `targetBitrate` 对比浏览器收到的码率和 `qpSum / framesDecoded`。目标高、收到少、QP 高，就是编码器。
+- AMD 编码器的固定码率会用 `FF` 填充字节凑满带宽。要用可变码率加 QP 下限 20。H.264 经 Media Foundation 设 `MinQP` 也能降流量（RX 5700、2560x1440、上限 50 Mbps：只动鼠标 50 → 2.3 Mbps，静止 6.7 → 约 0）。HEVC 经 Media Foundation 时 `MinQP` 只对首个 I 帧生效，P 帧仍降到 QP 0，所以 `media/AmfEncoder.cpp` 直接调用显卡驱动自带的 AMF，分别设 I 帧和 P 帧的下限；AMF 打不开时退回 `hevc_mf`，此时自动模式选 H.264。AMF 能一次收很多帧，提交前要等在途的少于 2 帧，否则延迟变大，编码器测速也会把它判为不合格。头文件在 `windows/third_party/AMF`（MIT，v1.4.35），版本号要取头文件和驱动两者中较小的，旧驱动会拒绝更新的版本号。
+- **TailVision**（上游 v2.6.0）：逐帧的画质控制只在 Mac 的 H.265 上。Windows 只给 NVIDIA 换了参数，AMD 和 Intel 没有，更新说明写得比代码多。`TAILREMOTE_TAILVISION=0` 关掉。
+  - 上游的能力探测（`VideoToolboxCapabilities`）连发两帧不等，会和苹果的编码服务互相等死，整个程序再也没有画面。M1、macOS 15.6 上协助测试约四成启动碰到，单独重复 12 次卡 12 次。改成每帧等完，40 次全过；另加 2 秒超时。合并时保留。
 - 画面不动时每 250 毫秒才发一帧，静止时看到约 4–5 fps 是正常的。比较帧率前先确认桌面上有没有东西在动。
 
 ### Windows：防火墙、启动、卸载

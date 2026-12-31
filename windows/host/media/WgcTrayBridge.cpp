@@ -100,6 +100,15 @@ bool resourceName(const GUID& id, std::wstring& out) {
 
 std::atomic<uint32_t> trustedTray{0};
 
+// A program with administrator rights could replace this one anyway.
+bool hasAdminRights(HANDLE process) {
+    ScopedHandle token;
+    TOKEN_ELEVATION elevation{};
+    DWORD size = sizeof(elevation);
+    return OpenProcessToken(process, TOKEN_QUERY, token.put()) &&
+        GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof(elevation), &size) && elevation.TokenIsElevated;
+}
+
 bool isLocalTray(HANDLE pipe, uint32_t* pidOut = nullptr) {
     if (pidOut) *pidOut = 0;
     ULONG pid{}, session{};
@@ -116,8 +125,10 @@ bool isLocalTray(HANDLE pipe, uint32_t* pidOut = nullptr) {
     wchar_t peer[32768], own[32768];
     DWORD peerSize = static_cast<DWORD>(std::size(peer)), ownSize = static_cast<DWORD>(std::size(own));
     if (!QueryFullProcessImageNameW(process.get(), 0, peer, &peerSize) ||
-        !QueryFullProcessImageNameW(GetCurrentProcess(), 0, own, &ownSize) ||
-        _wcsicmp(peer, own) != 0) return false;
+        !QueryFullProcessImageNameW(GetCurrentProcess(), 0, own, &ownSize)) return false;
+    // The single exe runs from where the person keeps it, and its service from a copy in Program Files.
+    // Taking that for a stranger left the service with the processor's screen capture, at 25 frames a second.
+    if (_wcsicmp(peer, own) != 0 && !hasAdminRights(process.get())) return false;
     if (pidOut) *pidOut = static_cast<uint32_t>(pid);
     return true;
 }
