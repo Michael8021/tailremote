@@ -18,6 +18,26 @@ final class VideoToolboxTailVision {
     private let peak: Double
     let constantRate: Bool
 
+    /// Without control over the quality (M1), the encoder answers a request to refine with next to
+    /// nothing, and the engine takes that for all it can do: below about 10 Mbps a page stayed blurred
+    /// until something moved. So the still picture is sent again a few times, as if it were new.
+    private struct Retry {
+        static let limit = 6, pause = 0.1, sharp = 2.0 // Tries, seconds, RMS error in code values.
+        var count = 0, lastNs: UInt64 = 0, error = 0.0
+    }
+    private var retry = Retry()
+
+    /// Seconds until the next try, nil when there is none. Call it with the lock held.
+    private func nextTry(_ now: UInt64) -> Double? {
+        guard constantRate, retry.count < Retry.limit, retry.error > Retry.sharp else { return nil }
+        return max(0, Retry.pause - Double(now &- retry.lastNs) * 1e-9)
+    }
+
+    /// Still frames are few, so each may be larger. On a very slow line they would delay the next movement.
+    private func stillRate(_ bps: Int) -> Int {
+        constantRate && bps >= 5_000_000 ? max(bps, min(bps * 2, 25_000_000)) : bps
+    }
+
     init?(session: VTCompressionSession, width: Int32, height: Int32, bitsPerSecond: Int,
           fps: Int, hdr: Bool, dynamicQuality: Bool) {
         let identity = DispatchTime.now().uptimeNanoseconds
@@ -72,6 +92,23 @@ final class VideoToolboxTailVision {
         frame.keyframe = keyframe
         if !refresh, let analyzer { frame.content = analyze(image, using: analyzer) }
 
+        lock.withLockUnchecked {
+            if !refresh {
+                retry.count = 0
+            } else {
+                frame.bits_per_second = UInt32(clamping: stillRate(bitsPerSecond))
+                var seconds = 0.0
+                if !keyframe, !tailvision_next_refresh(engine, frame.time_ns, &seconds), nextTry(frame.time_ns) != nil {
+                    retry.count += 1
+                    frame.refresh = false
+                    frame.content = tailvision_content()
+                    frame.content.available = true
+                    frame.content.luma_span = 1
+                }
+            }
+            retry.lastNs = frame.time_ns
+        }
+
         var decision = tailvision_decision()
         guard lock.withLockUnchecked({ tailvision_decide(engine, &frame, &decision) }) else { return nil }
         if !decision.needs_write { return Submission(ticket: decision.ticket, status: noErr, seconds: 0) }
@@ -119,8 +156,11 @@ final class VideoToolboxTailVision {
     func nextRefresh() -> Refresh {
         lock.withLockUnchecked {
             var seconds = 0.0
-            guard tailvision_next_refresh(engine, DispatchTime.now().uptimeNanoseconds, &seconds)
-            else { return .done }
+            let now = DispatchTime.now().uptimeNanoseconds
+            if !tailvision_next_refresh(engine, now, &seconds) {
+                guard let wait = nextTry(now) else { return .done }
+                seconds = wait
+            }
             return seconds > 0 ? .wait(seconds) : .ready
         }
     }
@@ -143,7 +183,10 @@ final class VideoToolboxTailVision {
         result.sent = sent
         result.has_error = error != nil
         result.rms_error = error ?? 0
-        _ = lock.withLockUnchecked { tailvision_complete(engine, ticket(sequence), &result) }
+        lock.withLockUnchecked {
+            _ = tailvision_complete(engine, ticket(sequence), &result)
+            if let error { retry.error = error }
+        }
     }
 }
 
