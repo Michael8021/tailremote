@@ -343,6 +343,7 @@
 ### 测试
 
 - 模拟路由器测试是 `assist/e2e/nat.sh`（Linux root，CI 的 `nat` 任务），路由器种类有 cone、strict、proxied（到 relay 不换端口、到别处换）、counting（按顺序换端口）、separate（同上，但每个目标各数各的）、upnp（真的跑 miniupnpd，要用 legacy iptables 的表）。relay 必须绑定具体地址，监听 0.0.0.0 时 UDP 回包的来源地址会错，NAT 会丢掉。
+- 协助页的 `files.js`、`viewer.js` 由 relay 直接写进页面，不要改回 `<script src>`：浏览器在网络变化的一刻会中断下载，脚本丢了网页照样往下连，没有 TURN 也不带候选地址，在同一页里怎么重连都没用。`nat.sh` 的 `proxied` 一组因此偶发失败（约 1/140；三组并行循环 293 轮出现 2 次，单独重复 102 次都没出现）。认法：host 日志里没有 `viewer a=candidate`，失败时打印的 `connections` 是 `[]`。诱因应是 IPv6 地址晚一两秒才出现，模拟网络里已关掉 IPv6。
 - 延迟有两套测试，中位超限就失败，CI 每次都跑：`latency/latency.mjs` 模拟 8 种直连网络；`LATENCY=1 nat.sh …` 测 3 种中转走法各 3 种线路。
 - 量延迟要用单调时钟。系统时间会被校时拨动（虚拟机里见过 0.3–1.3 秒），看起来像一段固定不散的延迟。macOS 上 Node 的 `hrtime` 对应 `CLOCK_MONOTONIC_RAW`，不是 `CLOCK_MONOTONIC`。
 - `tc netem` 要先用 `ethtool` 关掉 tso/gso/gro，否则合并的大包会绕过限速和队列。
@@ -416,7 +417,6 @@ node assist/e2e/latency/latency.mjs <latencyhost> <h264>
 - 测真机的开关机，不要用 ping 判断：Windows 默认不回应。看 `/api/status` 和 Windows 自己的开机时间。
 - 卸载不会还原用户台式机上的 `SoftwareSASGeneration` 策略：旧版写的，没有记下是谁设的。
 - 单 exe 拿到管理员权限后的真机表现（磁盘清理的“清理系统文件”、弹出 UAC 时）：UAC 的“是”要有人在电脑前点。真机上也没点过托盘的“卸载”，删除本身由 `assist/e2e/firewall.ps1` 守着。
-- `nat.sh` 的 `viewer proxied, host cone` 在 GitHub 上失败过一次：约 17 秒后重连，还是没有画面。新旧代码随后各重复几十次、共 102 次都正常。现在失败时会打印候选地址和收包情况，再出现就从那里查。
 - 从正式网站一键更新：`+100` 发布后可以从 `+86` 真的走一遍，还没有人点过。Mac 的下载、校验、替换只有单元测试。
 - “连接”只按窗口标题唤出旧窗口，不管它断没断：对方重启后，网页重试两分钟就放弃，再点“连接”便没有反应，主界面还显示已连接。现在先问对方有没有在看（`/api/device` 的 `viewing`），没有就开新窗口，断线的旧窗口收到 `tabChannel` 的消息后自己关掉。不要由程序去关：标题匹配到的可能是普通浏览器窗口，里面有别的标签页。真机还没走过一遍。
 - 从下载到出码，在一台没装过的 Mac 上走一遍（被拦、授权两项、重新打开）。图解是照系统文案画的。

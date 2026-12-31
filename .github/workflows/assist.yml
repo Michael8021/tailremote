@@ -44,7 +44,7 @@ jobs:
           ctest --test-dir out/rtc --output-on-failure -j4
           cc -O2 -Itailrtc/include -Iwindows/assist assist/devhost/engine/enginehost.c windows/assist/RouterPort.c out/rtc/libtailrtc.a -lssl -lcrypto -lpthread -lm -o out/enginehost
           cc -Wall -Wextra -Werror -fsanitize=address,undefined -Iwindows/assist assist/e2e/router_test.c -o out/router_test && out/router_test
-          sudo apt-get install -y --no-install-recommends ffmpeg nftables miniupnpd-iptables ethtool
+          sudo apt-get install -y --no-install-recommends ffmpeg nftables miniupnpd-iptables ethtool conntrack
           sudo modprobe sch_netem || sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
           ffmpeg -loglevel error -f lavfi -i testsrc2=s=1280x720:r=60 -t 5 -c:v libx264 -preset veryfast -bf 0 -g 300 \
             -x264-params aud=1:repeat-headers=1 -b:v 3M -f h264 out/v.h264

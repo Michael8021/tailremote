@@ -282,7 +282,8 @@ func TestApprovalAndProxy(t *testing.T) {
 			t.Fatal("reachable: ", p)
 		}
 	}
-	if s, body, _ := c.do("GET", "/", nil, ""); s != 200 || !strings.Contains(body, "turn:203.0.113.1:3478") || !strings.Contains(body, "/assist/viewer.js") {
+	if s, body, _ := c.do("GET", "/", nil, ""); s != 200 || !strings.Contains(body, "turn:203.0.113.1:3478") || strings.Contains(body, "<script src=") ||
+		!strings.Contains(body, "window.RTCPeerConnection = class") || strings.Count(body, "<script") != strings.Count(body, "</script>") {
 		t.Fatal(s, body)
 	}
 	// Another signed-in browser does not inherit the session.

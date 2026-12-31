@@ -33,6 +33,8 @@ side() { # side <name> <kind> <public net prefix> <offset>
   local n=$1 kind=$2 gateway=$3.$(($4 + 1)) address=$3.$(($4 + 2))
   ip netns add "$n"
   ip netns add "$n-nat"
+  # Its address appears a second or two later, and Chromium then drops what it is loading (ERR_NETWORK_CHANGED).
+  ip netns exec "$n" sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
   ip link add "$n-up" type veth peer name wan netns "$n-nat"
   ip addr add "$gateway/30" dev "$n-up"
   ip link set "$n-up" up
@@ -119,7 +121,7 @@ run() { # run <number> <viewer kind> <host kind> <expected path>
     --public "$public" --other "$other" --host-ip 10.0.0.2 --browser "$work/$v" --expect "$4" ${trace:+--trace "$trace"} ${6:+--max-latency "$6"} >"$work/$i.log" 2>&1 &&
     { touch "$work/$i.passed"; return; }
   # What the routers still know, before they forget it.
-  for r in "$v" "$h"; do echo "router $r"; ip netns exec "$r-nat" cat /proc/net/nf_conntrack | grep udp; done >>"$work/$i.log" 2>&1 || true
+  for r in "$v" "$h"; do echo "router $r"; ip netns exec "$r-nat" conntrack -L -p udp; done >>"$work/$i.log" 2>&1 || true
 }
 
 n=0 failed=0
